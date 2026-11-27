@@ -1,8 +1,8 @@
 # AgentBoard
 
-> 面向 OpenCode 的本地「配置与内容工作台」：管理 MCP、Agent 模式、提示词、自定义模型和知识库，支持从市场导入三方 Skill，并能用自然语言生成新的 MCP / Agent，一键同步到本机 OpenCode 配置。
+> 面向 OpenCode 的本地「配置与内容工作台」：管理多个项目目录、全局 / 项目级 Agent 与 Skill，支持本地新建与远程导入三方 Skill，并通过 `opencode reload` 同步到本机 OpenCode。
 
-**当前状态：v0.1 已实现（2026-11-27）。** 方案文档仍是 v0.3；可运行代码在 `backend/` 与 `frontend/`，当前只覆盖 Phase 0 的核心闭环。
+**当前状态：v0.1 可运行版本（2026-11-27，持续补齐中）。** 方案文档仍是 v0.3；可运行代码在 `backend/` 与 `frontend/`，已覆盖桌面壳、Agent / Skill 写入与回滚闭环，并提前实现了多项目目录与 Skill 管理。
 
 ---
 
@@ -28,16 +28,19 @@ pnpm --dir frontend install
 
 v0.1 已实现：
 
-- **概览**：OpenCode 版本、配置目录、目标项目、Agents / Skills / 备份数量、Doctor 体检；
-- **Agents**：读取全局与项目级 `agents/*.md`，表单 + 模板创建 / 编辑 / 删除；
-- **安全写入**：写入前快照到 `%LOCALAPPDATA%\AgentBoard\backups`，写入后 `opencode reload` + `opencode debug agents` 校验，失败自动回滚；
+- **概览**：OpenCode 版本、配置目录、当前项目 / 项目数量、Agents / Skills / 备份数量、Doctor 体检；
+- **项目目录**：维护多个本地项目，支持系统文件夹选择、编辑、移除、切换当前项目；切换后自动 `opencode reload`。旧版单一 `projectRoot` 会自动迁移为项目列表；
+- **Agents**：读取全局与各项目级 `agents/*.md`，按作用域 / 项目筛选；创建时可选全局或某个项目，列表优先展示当前项目；
+- **Skills**：读取全局与项目级 `SKILL.md`；支持本地新建、远程导入（GitHub 目录 / 文件、原始 `SKILL.md`、zip / tar.gz）、中文描述（`description_zh`）、全局 / 项目级作用域；
+- **安全写入**：写入前快照到 `%LOCALAPPDATA%\AgentBoard\backups`，写入后以目标项目为 cwd 执行 `opencode reload` + `opencode debug agents` 校验，失败自动回滚；Skill 写入带重试与回滚；
 - **历史**：文件级备份列表与一键回滚；
 - **Browser Lab**：固定使用 Microsoft Edge（独立 profile + CDP），采集 console / pageerror / 4xx / 失败请求 / 整页截图；
-- **设置**：项目目录、OpenCode 配置目录、浏览器可执行文件、CDP 端口、默认视口。
+- **设置**：OpenCode 配置目录、CDP 端口、默认视口；项目目录统一在「项目」页管理；
+- **桌面客户端**：固定侧边栏 + 顶部栏，仅内容区滚动；窗口 / 任务栏使用 AgentBoard 品牌图标。
 
-本版暂不含：Pack 导入导出、MCP / Skill / 模型管理、知识库、Dev Cockpit 启动子应用、Playwright 用例生成。这些按 README 后续阶段推进。
+本版暂不含：Pack 导入导出、MCP 管理、模型配置、知识库、Dev Cockpit 启动子应用、Playwright 用例生成、Skill 市场搜索与版本更新。这些按 README 后续阶段推进。
 
-> 参考范围：`bw-web` 只作为 v1 前端 Agent / Skill 的参考与预置来源，不作为工作台主导；AgentBoard 默认写入 OpenCode 全局配置。不参考 `frontend-common`。自测浏览器固定使用 Microsoft Edge。
+> 项目模型：AgentBoard 可同时登记多个项目目录。项目级 Agent 写入 `<项目>/.opencode/agents`，项目级 Skill 优先写入 `<项目>/skills`，不存在时使用 `<项目>/.opencode/skills`。OpenCode 会按运行目录加载对应项目配置，切换项目不需要把内容汇总到全局配置。
 
 ---
 
@@ -101,11 +104,17 @@ opencode reload + 校验
 
 ## 2. 现状核对
 
-### 2.1 参考项目
+### 2.1 项目目录
 
-以 `D:\bw-online\bw-web` 作为 v1 前端 Agent / Skill 的参考来源（预置模板、Skill 目录、规范文档），**不是工作台的管理对象**。AgentBoard 是全局优先的工具，日常写入 `~/.config/opencode`；参考项目可留空。
+AgentBoard 维护一个**项目目录列表**：每个登记的项目都有自己的项目级 Agent / Skill，可以在「项目」页新增、编辑、移除，并设置「当前项目」。当前项目用于：
 
-作为参考时，它具备：
+- Agents / Skills 默认筛选与排序；
+- 创建项目级内容时的默认目标；
+- `opencode reload` / `opencode debug agents` 的工作目录。
+
+首个接入项目是 `D:\bw-online\bw-web`。它原本是 v1 前端 Agent / Skill 的参考来源，现在作为普通项目目录管理；`skills/` 直接作为该项目的项目级 Skill 目录。
+
+该项目具备：
 
 - pnpm 10 + Turborepo 2 的 monorepo；
 - 11 个应用（`bw-cloud-main`、`bw-cloud-bm`、`bw-cloud-maintain`、`bw-monitor`、售后 V6 等）；
@@ -114,9 +123,9 @@ opencode reload + 校验
 - 已有 2 个 Cursor skills（`.cursor/skills/`）；
 - 23KB 项目规范（`.cursor/rules/rules.mdc`）；
 - 完整的 `README.md`、`apps/README.md`、`docs/*.md`（微前端、构建部署、运行时流程、技术设计）；
-- 现有 `opencode.json` 只注册了 `./skills`，适合作为 v1 预置 Skill 的参考来源。
+- 现有 `opencode.json` 只注册了 `./skills`，与 AgentBoard 的项目级 Skill 目录一致。
 
-> `D:\bw-web` 是另一份旧副本（React 18 / Vite 6），不作为参考来源。
+> `D:\bw-web` 是另一份旧副本（React 18 / Vite 6），不要误加入项目列表。
 
 ### 2.2 OpenCode V2 扩展点
 
@@ -209,16 +218,18 @@ bw-fe-verify 按 Definition of Done 给出通过 / 不通过
 
 ### 4.1 写入位置
 
-| 产物 | 写入位置 | 写入方式 | 生效 / 校验 |
+| 产物 | 全局位置 | 项目级位置 | 生效 / 校验 |
 |---|---|---|---|
-| Agent | `~/.config/opencode/agents/<id>.md` | 直接写 Markdown | `opencode debug agents` |
-| Command | `~/.config/opencode/commands/<id>.md` | 直接写 Markdown | 命令列表 / `opencode reload` |
-| Skill | `~/.config/opencode/skills/<id>/SKILL.md` | 直接写目录 | `opencode reload` |
-| MCP | `~/.config/opencode/opencode.jsonc` → `mcp.servers` | `opencode mcp add` 优先；删除 / 高级字段用 JSONC 补丁 | `opencode mcp list` |
-| 默认 Agent | 同上 → `default_agent` | JSONC 补丁 | `opencode debug config` |
-| 指令 / 参考 | 同上 → `instructions` / `references` | JSONC 补丁 | `opencode reload` |
+| Agent | `~/.config/opencode/agents/<id>.md` | `<项目>/.opencode/agents/<id>.md` | `opencode debug agents`（cwd = 项目） |
+| Skill | `~/.config/opencode/skills/<id>/SKILL.md` | `<项目>/skills/<id>/SKILL.md`，没有 `skills/` 时用 `<项目>/.opencode/skills/<id>/SKILL.md` | `opencode reload` |
+| Command | `~/.config/opencode/commands/<id>.md` | `<项目>/.opencode/commands/<id>.md` | 命令列表 / `opencode reload` |
+| MCP | `~/.config/opencode/opencode.jsonc` → `mcp.servers` | 后续支持项目级 JSONC | `opencode mcp list` |
+| 默认 Agent | 同上 → `default_agent` | 后续支持 | `opencode debug config` |
+| 指令 / 参考 | 同上 → `instructions` / `references` | 后续支持 | `opencode reload` |
 
-> 不硬编码路径。启动时优先用 `opencode debug paths` 获取真实目录，兼容 `XDG_CONFIG_HOME` 和 `%ProgramData%\opencode`。
+> 不硬编码全局路径。启动时优先用 `opencode debug paths` 获取真实目录，兼容 `XDG_CONFIG_HOME` 和 `%ProgramData%\opencode`。
+
+**多项目加载原则**：OpenCode 在某个目录启动时，会同时加载全局配置和该目录的项目级配置。AgentBoard 不需要把各项目的 Agent / Skill 复制到全局；切换「当前项目」只影响 AgentBoard 的默认筛选、写入目标与 reload cwd。
 
 ### 4.2 V2 字段约定
 
@@ -289,13 +300,16 @@ packs/bw-web/
 ### 5.3 Agent Studio
 
 - 表单化编辑：名称、描述、模式（primary / subagent / all）、模型、权限、步数、颜色；
-- 模型选择来自「模型配置」，并实时校验该模型在 OpenCode 是否可用；
+- 作用域：全局 / 项目级；项目级从已登记项目中选择目标目录，编辑时锁定项目，避免静默搬移；
+- 列表支持按全部 / 全局 / 项目级筛选，并优先展示当前项目的项目级 Agent；
+- 模型选择来自「模型配置」，并实时校验该模型在 OpenCode 是否可用（后续）；
 - Markdown 实时预览；
 - 权限构建器：只读、可编辑、可执行命令、禁止外部目录等；
-- 从自然语言生成 Agent；
+- 从自然语言生成 Agent（后续）；
 - 校验：模型是否存在、权限 action 是否合法、引用的 skill / command 是否存在、是否误用 V1 字段；
-- 试跑：可选调用 `opencode run --agent <id> --format json`，在指定目录跑一个最小任务；
-- 版本与 diff。
+- 保存后以目标项目为 cwd 执行 reload + `opencode debug agents`，失败自动回滚；
+- 试跑：可选调用 `opencode run --agent <id> --format json`，在指定目录跑一个最小任务（后续）；
+- 版本与 diff（后续）。
 
 ### 5.4 提示词库
 
@@ -351,7 +365,7 @@ packs/bw-web/
 - 全局 / 项目配置路径；
 - 配置解析是否成功；
 - MCP 连接状态；
-- 重复 Agent / Skill ID；
+- 重复 Agent / Skill ID（同一作用域 / 项目内）；
 - 权限冲突；
 - 模型列表、模型与 OpenCode 的同步状态；
 - Skill 来源、版本、hash 与冲突；
@@ -363,23 +377,27 @@ packs/bw-web/
 
 ### 5.8 页面结构
 
-| 页面 | 核心操作 |
-|---|---|
-| 概览 | OpenCode 状态、已应用 Pack、待处理 diff、快捷入口 |
-| 运行 | App / 子应用启动、端口、日志、环境切换、API 连通性 |
-| 调试 | 浏览器会话、console、network、截图、trace、错误定位 |
-| 自测 | lint / type-check / i18n / build / e2e、视觉、RTL、a11y、性能 |
-| 影响 | 路由图、依赖图、diff 影响面、API / i18n 使用关系 |
-| 踩坑 | 错误知识库、已知问题、修复记录 |
-| MCP | 服务列表、模板市场、测试、状态、权限建议 |
-| 模型 | Provider、自定义模型、能力探测、角色绑定、同步 OpenCode |
-| 市场 | 三方 Skill 搜索、预览、审查、导入、更新 |
-| Agents | Agent 列表、创建 / 生成、权限编辑、试跑 |
-| Prompts | 片段、命令、技能、组合、版本 |
-| 知识库 | 来源、集合、同步、向量模型、重建索引、检索测试、统计 |
-| Packs | 安装、导入、导出、升级、差异 |
-| 部署 | 目标选择、diff、应用、历史、回滚 |
-| 设置 | 路径、密钥、日志、诊断 |
+| 页面 | 状态 | 核心操作 |
+|---|---|---|
+| 概览 | 已实现 | OpenCode 状态、当前项目、Agents / Skills / 备份数量、Doctor 摘要、快捷入口 |
+| 项目 | 已实现 | 多项目目录增删改、系统文件夹选择、当前项目、切换后自动 reload |
+| Agents | 已实现 | 全局 / 项目级列表与筛选、创建 / 编辑 / 删除、权限编辑、模型校验 |
+| Skills | 已实现 | 全局 / 项目级列表、本地新建、远程导入、中文描述、路径与来源 |
+| 调试台 | 已实现 | Edge + CDP、console / network / 截图 |
+| 历史 | 已实现 | 备份列表、一键回滚 |
+| 环境体检 | 已实现 | OpenCode、配置目录、项目目录、Node / pnpm、Playwright |
+| 运行 | 规划 | App / 子应用启动、端口、日志、环境切换、API 连通性 |
+| 自测 | 规划 | lint / type-check / i18n / build / e2e、视觉、RTL、a11y、性能 |
+| 影响 | 规划 | 路由图、依赖图、diff 影响面、API / i18n 使用关系 |
+| 踩坑 | 规划 | 错误知识库、已知问题、修复记录 |
+| MCP | 规划 | 服务列表、模板市场、测试、状态、权限建议 |
+| 模型 | 规划 | Provider、自定义模型、能力探测、角色绑定、同步 OpenCode |
+| 市场 | 部分实现 | 已支持单条远程导入；市场搜索、精选索引、版本更新待实现 |
+| Prompts | 规划 | 片段、命令、技能、组合、版本 |
+| 知识库 | 规划 | 来源、集合、同步、向量模型、重建索引、检索测试、统计 |
+| Packs | 规划 | 安装、导入、导出、升级、差异 |
+| 部署 | 规划 | 目标选择、diff、应用、历史、回滚 |
+| 设置 | 已实现 | OpenCode 配置目录、CDP 端口、视口、日志与诊断入口 |
 
 ### 5.9 本地开发运行时（Dev Cockpit）
 
@@ -626,58 +644,67 @@ AgentBoard 的生成能力（Agent 生成、MCP 生成、Prompt 生成）需要�
 
 不是自己从零写一个市场，而是做一个 **聚合器**：把公开的 Skill 来源接进来，统一搜索、预览、审查、导入、更新。
 
+**当前已实现最小导入闭环**：本地新建 Skill + 单条远程导入。支持 GitHub 仓库 / `tree` 目录 / `blob` 文件、原始 `SKILL.md`、`.zip` / `.tar.gz`；市场搜索、精选索引、版本更新与批量导入仍待实现。
+
 ### 7.2 数据源
 
-| 来源 | 能力 | 说明 |
+| 来源 | 状态 | 说明 |
 |---|---|---|
-| AgentBoard 精选索引 | 搜索 / 分类 / 一键导入 | 我们维护的静态 JSON，随版本更新；可离线缓存 |
-| GitHub | 仓库搜索 / 整包导入 | 按 topic、关键词找仓库，拉取仓库树查找 `SKILL.md`；配置 token 可用代码搜索并提高限额 |
-| OpenCode HTTP Catalog | 按 `index.json` 浏览 / 导入 | OpenCode 原生支持的 skill catalog 格式 |
-| skills.sh | 链接导入 | 其 API 需要 Vercel OIDC，不作为默认搜索后端；支持粘贴 skills.sh 链接解析到 GitHub 源 |
-| 手动 | URL / zip / 本地目录 | 兜底 |
+| GitHub | 已支持 | 仓库根目录、`/tree/<分支>/<目录>`、`/blob/<分支>/<文件>`；整仓有多个 SKILL.md 时需指定子目录 |
+| 原始地址 | 已支持 | `SKILL.md` 原始文件 URL，或 zip / tar.gz 压缩包 |
+| 本地新建 | 已支持 | 表单创建 `SKILL.md`，可选全局 / 项目级 |
+| AgentBoard 精选索引 | 规划 | 维护静态 JSON，随版本更新；可离线缓存 |
+| OpenCode HTTP Catalog | 规划 | 按 `index.json` 浏览 / 导入 |
+| skills.sh | 规划 | 链接导入；其 API 需要 Vercel OIDC，不作为默认搜索后端 |
 
-> 设计上不依赖单一市场。市场不可用时，精选索引和手动导入仍然可用。
+> 设计上不依赖单一市场。市场不可用时，GitHub / 手动导入仍然可用。
 
 ### 7.3 搜索与浏览
 
-- 关键词搜索（名称、描述、标签）；
-- 过滤：来源、分类、兼容性、许可证、审计状态、更新时间；
-- 排序：相关度、安装量 / Star、最近更新；
-- 详情页：SKILL.md 预览、文件树、脚本、依赖、许可证、来源链接、审计结果；
-- 一键加入「待安装」，不直接写入 OpenCode。
+规划中：关键词搜索、来源 / 许可证 / 审计状态过滤、详情预览、一键加入待安装。
 
 ### 7.4 导入流程
 
+当前实现的流程：
+
 ```text
-搜索 / 粘贴链接
+粘贴 GitHub 仓库 / 目录 / SKILL.md / zip 地址
   ↓
-拉取 SKILL.md + 附属文件
+下载（上限 25MB）
   ↓
-静态安全扫描
+解压 + 路径穿越 / 符号链接 / 文件数 / 解压体积校验
   ↓
-预览 + 许可证确认
+定位 SKILL.md（多个时要求指定子目录）
   ↓
-选择安装范围（全局 / 项目）
+选择全局或项目级 + 可选中文描述
   ↓
-冲突处理（覆盖 / 跳过 / 重命名）
+复制到 <目标>/skills/<id>/ 或 <目标>/.opencode/skills/<id>/
   ↓
-写入 ~/.config/opencode/skills/<id>/
-  ↓
-记录来源、版本、hash
+opencode reload + 列表校验，失败删除新目录
 ```
 
-第三方 Skill 默认：
+当前限制 / 待补：
 
-- `metadata.opencode/autoinvoke: false`，先不自动出现在模型可选列表；
-- 为该 Skill ID 增加 `{ action: "skill", resource: "<id>", effect: "ask" }` 权限规则；
-- 用户审阅后再开启自动调用。
+- 不支持覆盖已有 Skill；更新前需要先移除或另起目录；
+- 未记录上游 commit / hash，后续版本检测待实现；
+- 市场搜索、批量导入、许可证确认 UI 仍待实现；
+- 第三方 Skill 的 `autoinvoke` 与 `skill` 权限建议仍待实现。
 
 ### 7.5 安全与信任
 
 Skill 本质是「给 Agent 的指令 + 可能附带脚本」，是供应链风险，不是普通文档。
 
-- 导入时**不执行**任何脚本；
-- 静态扫描：`curl | bash`、`eval`、`base64` 解码执行、读取密钥路径、批量删除、外发网络请求、`child_process` 等；
+当前实现：
+
+- 导入时**不执行**任何脚本、不自动安装依赖；
+- 下载上限 25MB，解压后上限 40MB，最多 800 个文件；
+- 拒绝路径穿越、绝对路径、盘符路径；符号链接直接跳过；
+- 检测到 `.sh` / `.ps1` / `.py` / `.js` / `.exe` 等脚本或可执行文件时给出提示；
+- 只复制到目标 `skills/` 目录，不改动 OpenCode 的 JSON / JSONC 配置；
+
+规划中：
+
+- 静态扫描：`curl | bash`、`eval`、base64 解码执行、读取密钥路径、批量删除、外发网络请求、`child_process` 等；
 - 展示风险等级；高风险必须二次确认；
 - 展示许可证，非宽松许可证需要明确接受；
 - 记录来源 URL、commit / 版本、文件 hash；
@@ -1190,31 +1217,34 @@ Agent 不允许只说「已完成」；必须附上证据，或者明确说明�
 AgentBoard/
 ├─ frontend/                    # React 19 + Vite 8 + antd 6 + Tailwind 3
 │  ├─ src/
-│  │  ├─ components/            # Shell / AgentDrawer / SettingsDrawer / PageHeader
-│  │  ├─ pages/                 # Overview / Agents / BrowserLab / History
+│  │  ├─ components/            # Shell / AgentDrawer / SkillDrawer / SettingsDrawer / PageHeader / StatCard
+│  │  ├─ pages/                 # Overview / Projects / Agents / Skills / BrowserLab / Doctor / History
+│  │  ├─ routes.ts              # 路由 key
 │  │  ├─ api.ts                 # 本地 API + token
 │  │  ├─ types.ts               # 与后端对齐的类型
 │  │  ├─ templates.ts           # bw-fe / bw-fe-review / bw-fe-i18n 模板
 │  │  ├─ utils.ts
 │  │  └─ styles.css
-│  ├─ public/mark.svg
+│  ├─ public/mark.svg           # 侧边栏 / favicon 品牌图标
 │  ├─ vite.config.ts            # /api -> 127.0.0.1:8787
 │  └─ package.json
 ├─ backend/
 │  ├─ agentboard/
 │  │  ├─ app.py                 # FastAPI 工厂、token、静态托管
-│  │  ├─ main.py                # serve / gui 入口
-│  │  ├─ config.py              # %LOCALAPPDATA%\AgentBoard、token、设置
-│  │  ├─ schemas.py             # Agent / 设置 / 浏览器请求模型
-│  │  ├─ api/                   # system / agents / history / browser
+│  │  ├─ main.py                # serve / gui 入口；窗口 / 任务栏图标与 AppUserModelID
+│  │  ├─ config.py              # %LOCALAPPDATA%\AgentBoard、token、多项目注册表
+│  │  ├─ schemas.py             # Agent / Skill / 项目 / 设置 / 浏览器请求模型
+│  │  ├─ api/                   # system / projects / agents / history / browser
+│  │  ├─ assets/agentboard.ico  # Windows 客户端图标
 │  │  └─ services/
-│  │     ├─ opencode.py         # 路径发现、Agent / Skill、reload、校验
+│  │     ├─ opencode.py         # 路径发现、多项目 Agent / Skill、reload、校验
+│  │     ├─ skills.py           # Skill 新建 / 远程下载 / 解压安全校验
 │  │     ├─ backup.py           # 快照、manifest、回滚
-│  │     ├─ browser.py          # Edge / Chrome + CDP + Playwright
+│  │     ├─ browser.py          # Edge + CDP + Playwright
 │  │     └─ frontmatter.py      # YAML frontmatter 读写
-│  ├─ tests/                    # pytest
+│  ├─ tests/                    # pytest（agents / skills / projects / backup / frontmatter）
 │  └─ pyproject.toml
-├─ scripts/                     # dev.ps1 / build.ps1
+├─ scripts/                     # client.ps1 / client.bat / dev.ps1 / build.ps1
 ├─ .gitignore
 └─ README.md
 ```
@@ -1230,6 +1260,7 @@ Python 依赖统一用 `uv` 管理，锁 `uv.lock`。
 | 阶段 | 内容 | 验收标准 |
 |---|---|---|
 | **Phase 0**（3–5 天） | 技术验证：pywebview + FastAPI 起窗口；写一个 Agent / Command / Skill；用 CLI 加一个 MCP；配置一个自定义 provider 并同步到 OpenCode；使用内置 `bge-small-zh-v1.5` 验证 sqlite-vec；**启动 main + bm 并用 Playwright 打开页面拿到 console**；回滚成功 | 全局配置可被安全修改并恢复；自定义模型在 `opencode models` 中可见；本地向量检索跑通；浏览器能拿到 console / 页面截图 |
+| **Phase 0.5**（已完成） | 多项目目录、项目级 Agent / Skill、Skill 本地新建 / 远程导入、固定布局、桌面图标 | 项目可增删改 / 切换并自动 reload；全局与项目级内容隔离；Skill 可从 GitHub / zip 导入并写入目标作用域 |
 | **Phase 1**（3 周） | v0.1 基础设施：Pack 模型、Agent / Command / Skill 管理、MCP 增删改查与测试、模型配置 v1（provider / 自定义模型 / Embedding / 角色绑定 / 同步 OpenCode）、bw-web 导入、diff / apply / rollback、Doctor | 导入 bw-web，一键应用，`opencode debug agents` + `mcp list` 通过，可回滚 |
 | **Phase 2**（4 周） | v0.2 精确上下文：知识库（本地存储、增量同步、jieba + FTS5、hybrid 向量检索、KB MCP）、`ab-bw-catalog`、`ab-bw-i18n`、`ab-bw-api`、`ab-bw-impact`；第一批 5 个 Agent | hybrid 在评测集上优于纯 FTS；能查到 app / ODM / i18n key / 接口类型 / 影响面；第一批 Agent 可日常使用 |
 | **Phase 3**（4 周） | v0.3 开发 / 调试 / 自测：Dev Cockpit（启动 / 端口 / 日志 / 环境）、`ab-bw-checks`、Browser Lab、`bw-fe-debug` / `bw-fe-test` / `bw-fe-verify`、Definition of Done | 走通一次完整闭环：起 main + 子应用 → 打开页面 → 复现错误 → 修复 → 跑检查 → 重新验证 → 产出证据包 |
@@ -1280,8 +1311,9 @@ Python 依赖统一用 `uv` 管理，锁 `uv.lock`。
 
 | 项 | 结论 |
 |---|---|
-| 目标仓库 | `D:\bw-online\bw-web` |
-| 参考范围 | 只把 bw-web 作为 v1 前端 Agent / Skill 的参考与预置来源，不作为工作台主导；不参考 `frontend-common` |
+| 目标仓库 | `D:\bw-online\bw-web`，作为首个登记项目 |
+| 项目模型 | 维护多个项目目录；项目级 Agent / Skill 保存在各自项目内，切换当前项目不汇总到全局 |
+| 桌面壳 | pywebview + FastAPI（已实现；窗口 / 任务栏使用 AgentBoard 图标） |
 | 知识库存储 | 本地 SQLite，默认不上云 |
 | 知识库集合 | v1 只建 `bw-web` 一个集合 |
 | 向量模型 | 随安装包内置，v1 不做远程 embedding |
@@ -1291,7 +1323,7 @@ Python 依赖统一用 `uv` 管理，锁 `uv.lock`。
 
 ### 待确认
 
-1. **桌面壳**：接受 pywebview + FastAPI，还是更倾向 Electron / Tauri 外壳 + Python sidecar？
+1. **打包**：是否需要 Windows 安装包 / 自动更新？是否继续直接用 `client.bat` 启动开发版？
 2. **向量模型**：默认 `BAAI/bge-small-zh-v1.5`（~90MB）是否可以？是否需要支持切换到其他本地模型？
 3. **模型**：优先支持哪些 provider？是否需要 Ollama / LM Studio / 公司内部网关 / Azure？生成模型是否默认复用 OpenCode 已连接的模型？
 4. **测试账号 / E2E**：是否有稳定的 dev / test 账号、租户和权限矩阵？先接 `bw-cloud-developer-config` 现有 e2e，还是给所有 app 生成 smoke test？
@@ -1303,8 +1335,14 @@ Python 依赖统一用 `uv` 管理，锁 `uv.lock`。
 
 ## 下一步
 
-方案确认后，先做 **Phase 0 最小闭环**：
+当前已跑通的最小闭环：
 
-> 窗口能起 → 一个 Agent + 一个 Command + 一个 Skill + 一个 MCP + 一个自定义 provider 能写进全局配置 → `opencode reload` 后可见 → 使用内置 `bge-small-zh-v1.5`，对 100 个 chunk 做 sqlite-vec 检索 → 启动 main + bm，用 Playwright 打开页面拿到 console 和截图 → 能一键回滚。
+> 多项目目录 → 项目级 Agent / Skill → 本地新建 / 远程导入 → 写入目标项目或全局 → reload + 校验 → 备份 / 回滚。
 
-这个闭环跑通后，Pack、模型配置、KB、Dev Cockpit、Browser Lab、Checks、Skill 市场、生成器都只是在这个骨架上加模块。
+接下来优先补：
+
+1. MCP 管理（全局 / 项目级、模板、测试、权限建议）；
+2. Skill 市场（搜索、预览、静态扫描、版本 / hash、更新）；
+3. Agent / Skill 的作用域迁移与项目间复制；
+4. 模型配置与 Agent 生成；
+5. 知识库与 Browser Lab 的进一步闭环。
