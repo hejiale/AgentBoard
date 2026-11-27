@@ -1,0 +1,163 @@
+"""Command line entry points: ``serve`` (API only) and ``gui`` (pywebview)."""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import socket
+import sys
+import threading
+import time
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+
+import uvicorn
+
+from agentboard.app import create_app
+from agentboard.config import DEFAULT_PORT, Settings
+
+
+def _setup_logging(settings: Settings) -> None:
+    root = logging.getLogger()
+    if root.handlers:
+        return
+    root.setLevel(logging.INFO)
+    formatter = logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s")
+    file_handler = RotatingFileHandler(
+        settings.logs_dir / "agentboard.log",
+        maxBytes=2_000_000,
+        backupCount=3,
+        encoding="utf-8",
+    )
+    file_handler.setFormatter(formatter)
+    stream_handler = logging.StreamHandler(sys.stderr)
+    stream_handler.setFormatter(formatter)
+    root.addHandler(file_handler)
+    root.addHandler(stream_handler)
+
+
+def _port_available(host: str, port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind((host, port))
+        except OSError:
+            return False
+    return True
+
+
+def _resolve_port(host: str, preferred: int) -> int:
+    for port in range(preferred, preferred + 20):
+        if _port_available(host, port):
+            return port
+    raise SystemExit(f"端口 {preferred}-{preferred + 19} 都被占用，请先释放端口")
+
+
+def _window_geometry() -> tuple[int, int, int, int]:
+    """Fit the desktop window inside the Windows work area."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        rect = wintypes.RECT()
+        if not ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):
+            raise OSError("SystemParametersInfoW failed")
+        avail_w = rect.right - rect.left
+        avail_h = rect.bottom - rect.top
+        width = min(1440, max(1024, avail_w - 80))
+        height = min(920, max(640, avail_h - 80))
+        x = rect.left + max(0, (avail_w - width) // 2)
+        y = rect.top + max(0, (avail_h - height) // 2)
+        return width, height, x, y
+    except Exception:  # noqa: BLE001
+        return 1280, 800, 40, 40
+
+
+def _window_icon() -> Path | None:
+    candidate = Path(__file__).resolve().parent / "assets" / "agentboard.ico"
+    return candidate if candidate.is_file() else None
+
+
+def _set_windows_app_id() -> None:
+    """Give the process its own taskbar identity instead of pythonw.exe."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+            "AgentBoard.Desktop"
+        )
+    except Exception:  # noqa: BLE001 - cosmetic only
+        pass
+
+
+def run_gui(host: str, port: int) -> None:
+    try:
+        import webview
+    except Exception:  # noqa: BLE001
+        print("未安装 pywebview（uv sync --extra gui）。已回退为浏览器模式。")
+        run_server(host, port)
+        return
+
+    settings = Settings()
+    _setup_logging(settings)
+    _set_windows_app_id()
+    app = create_app(settings)
+    config = uvicorn.Config(app, host=host, port=port, log_level="warning")
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+
+    deadline = time.time() + 20
+    while not server.started and time.time() < deadline:
+        time.sleep(0.15)
+    if not server.started:
+        raise SystemExit("AgentBoard 后端启动超时")
+
+    width, height, x, y = _window_geometry()
+    webview.create_window(
+        "AgentBoard",
+        f"http://{host}:{port}",
+        width=width,
+        height=height,
+        x=x,
+        y=y,
+        min_size=(1024, 640),
+    )
+    icon = _window_icon()
+    webview.start(icon=str(icon) if icon else None)
+    server.should_exit = True
+
+
+def run_server(host: str, port: int) -> None:
+    settings = Settings()
+    _setup_logging(settings)
+    uvicorn.run(create_app(settings), host=host, port=port, log_level="info")
+
+
+def cli() -> None:
+    parser = argparse.ArgumentParser(prog="agentboard", description="AgentBoard local workbench")
+    sub = parser.add_subparsers(dest="command")
+    for name in ("serve", "gui"):
+        cmd = sub.add_parser(name)
+        cmd.add_argument("--host", default=os.environ.get("AGENTBOARD_HOST", "127.0.0.1"))
+        cmd.add_argument(
+            "--port", type=int, default=int(os.environ.get("AGENTBOARD_PORT", DEFAULT_PORT))
+        )
+        cmd.add_argument("--strict-port", action="store_true")
+    args = parser.parse_args()
+
+    command = args.command or "gui"
+    host = getattr(args, "host", "127.0.0.1")
+    preferred = getattr(args, "port", DEFAULT_PORT)
+    port = preferred if getattr(args, "strict_port", False) else _resolve_port(host, preferred)
+    if command == "serve":
+        run_server(host, port)
+    else:
+        run_gui(host, port)
+
+
+if __name__ == "__main__":
+    cli()

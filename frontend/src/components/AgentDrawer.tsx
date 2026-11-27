@@ -1,0 +1,508 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Alert,
+  App as AntApp,
+  AutoComplete,
+  Button,
+  Drawer,
+  Form,
+  Input,
+  InputNumber,
+  Radio,
+  Select,
+  Space,
+  Tabs,
+  Tag,
+} from 'antd';
+import { DeleteOutlined, PlusOutlined } from '@ant-design/icons';
+import { api, postJson } from '../api';
+import type { AgentDetail, AgentPayload, PermissionRule, ProjectItem, SaveResult, Scope } from '../types';
+import { agentPath, buildAgentPreview, shortPath } from '../utils';
+import { AGENT_TEMPLATES } from '../templates';
+
+interface PreviewResult {
+  markdown: string;
+  path: string;
+  exists: boolean;
+  warnings: string[];
+}
+
+interface Props {
+  open: boolean;
+  mode: 'create' | 'edit';
+  scope: Scope;
+  projectId?: string | null;
+  agentId?: string;
+  models: string[];
+  projects: ProjectItem[];
+  activeProjectId: string;
+  onClose: () => void;
+  onSaved: (result: SaveResult) => void;
+}
+
+const ACTIONS = [
+  'read',
+  'glob',
+  'grep',
+  'edit',
+  'shell',
+  'webfetch',
+  'websearch',
+  'skill',
+  'subagent',
+  'external_directory',
+  '*',
+];
+
+const DEFAULT_RULES: PermissionRule[] = [
+  { action: 'read', resource: '*', effect: 'allow' },
+  { action: 'edit', resource: '*', effect: 'allow' },
+  { action: 'shell', resource: '*', effect: 'ask' },
+];
+
+export default function AgentDrawer({
+  open,
+  mode,
+  scope,
+  projectId,
+  agentId,
+  models,
+  projects,
+  activeProjectId,
+  onClose,
+  onSaved,
+}: Props) {
+  const { message, modal } = AntApp.useApp();
+  const [form] = Form.useForm();
+  const [tab, setTab] = useState('form');
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [check, setCheck] = useState<PreviewResult | null>(null);
+  const scopeValue = Form.useWatch('scope', form) as Scope | undefined;
+  const hasProject = projects.length > 0;
+
+  const watched = Form.useWatch([], form) as Partial<AgentPayload> | undefined;
+  const preview = useMemo(() => buildAgentPreview(watched ?? {}), [watched]);
+
+  useEffect(() => {
+    if (!open) return;
+    setTab('form');
+    setCheck(null);
+    form.resetFields();
+    if (mode === 'edit' && agentId) {
+      setLoading(true);
+      const params = new URLSearchParams({ scope });
+      if (projectId) params.set('projectId', projectId);
+      api<AgentDetail>(`/agents/${agentPath(agentId)}?${params.toString()}`)
+        .then((detail) => {
+          form.setFieldsValue({
+            id: detail.id,
+            scope: detail.scope,
+            projectId: detail.projectId,
+            description: detail.description,
+            mode: detail.mode,
+            model: detail.model,
+            color: detail.color,
+            steps: detail.steps,
+            hidden: detail.hidden,
+            permissions: detail.permissions?.length ? detail.permissions : DEFAULT_RULES,
+            body: detail.body,
+          });
+        })
+        .catch((err: Error) => message.error(err.message))
+        .finally(() => setLoading(false));
+    } else {
+      form.setFieldsValue({
+        scope,
+        projectId:
+          scope === 'project' ? projectId || activeProjectId || projects[0]?.id || null : null,
+        mode: 'primary',
+        color: '#2c7a63',
+        permissions: DEFAULT_RULES,
+        body: '',
+      });
+    }
+  }, [open, mode, agentId, scope, projectId, activeProjectId, projects, form, message]);
+
+  const collect = async (): Promise<AgentPayload> => {
+    const values = await form.validateFields();
+    return {
+      id: values.id,
+      scope: values.scope,
+      projectId: values.scope === 'project' ? values.projectId ?? null : null,
+      description: values.description ?? '',
+      mode: values.mode,
+      model: values.model || null,
+      color: values.color || null,
+      steps: values.steps ?? null,
+      hidden: Boolean(values.hidden),
+      permissions: (values.permissions ?? []).map((rule: PermissionRule) => ({
+        action: rule.action,
+        resource: rule.resource || '*',
+        effect: rule.effect,
+      })),
+      body: values.body ?? '',
+    };
+  };
+
+  const validate = async () => {
+    setChecking(true);
+    try {
+      const payload = await collect();
+      const result = await postJson<PreviewResult>('/agents/preview', payload);
+      setCheck(result);
+      setTab('preview');
+      if (result.warnings.length) {
+        message.warning(`校验通过，但有 ${result.warnings.length} 条提醒`);
+      } else {
+        message.success('校验通过');
+      }
+    } catch (err) {
+      message.error((err as Error).message);
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      const payload = await collect();
+      const result = await postJson<SaveResult>('/agents', payload);
+      modal.success({
+        title: '已写入并校验',
+        width: 560,
+        content: (
+          <div className="text-[13px] leading-6">
+            <div className="ab-code break-all text-[12px] text-muted">{result.path}</div>
+            <div className="mt-2">
+              备份点 <span className="ab-code">{result.backupId}</span>
+              {result.reload?.ok ? ' · reload 成功' : ' · reload 有告警'}
+            </div>
+            {result.warnings.length > 0 && (
+              <ul className="mb-0 mt-3 pl-4 text-amber">
+                {result.warnings.map((warning) => (
+                  <li key={warning}>{warning}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        ),
+        onOk: () => onSaved(result),
+      });
+    } catch (err) {
+      message.error((err as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const applyTemplate = (key: string) => {
+    const template = AGENT_TEMPLATES.find((item) => item.key === key);
+    if (!template) return;
+    form.setFieldsValue({
+      ...template.payload,
+      id: form.getFieldValue('id') || template.key,
+      scope: form.getFieldValue('scope') || scope,
+    });
+    setTab('form');
+    message.success(`已套用模板：${template.label}`);
+  };
+
+  return (
+    <Drawer
+      open={open}
+      size={780}
+      onClose={onClose}
+      destroyOnHidden
+      title={
+        <div className="flex items-center gap-2">
+          <span className="text-[16px] font-semibold">
+            {mode === 'edit' ? '编辑 Agent' : '新建 Agent'}
+          </span>
+          <Tag variant="filled" color={mode === 'edit' ? 'gold' : 'green'}>
+            {mode === 'edit' ? '已有文件' : 'Markdown'}
+          </Tag>
+        </div>
+      }
+      footer={
+        <div className="flex items-center justify-between py-1">
+          <span className="text-[11px] text-muted">
+            保存时会备份、写入 agents/&lt;id&gt;.md、reload 并校验可见性
+          </span>
+          <Space>
+            <Button onClick={onClose}>取消</Button>
+            <Button loading={checking} onClick={validate}>
+              校验
+            </Button>
+            <Button type="primary" loading={saving} onClick={save}>
+              保存并应用
+            </Button>
+          </Space>
+        </div>
+      }
+    >
+      {mode === 'create' && (
+        <div className="mb-4 flex items-center gap-2 rounded-lg border border-line bg-[#f7f4ec] px-3 py-2.5">
+          <span className="mono-label text-[9px] text-muted">Template</span>
+          <Select
+            size="small"
+            placeholder="从模板开始（可选）"
+            className="min-w-[220px]"
+            options={AGENT_TEMPLATES.map((item) => ({
+              value: item.key,
+              label: item.label,
+              title: item.summary,
+            }))}
+            onChange={applyTemplate}
+          />
+          <span className="text-[11px] text-muted">套用后可以继续修改</span>
+        </div>
+      )}
+
+      {check && (
+        <Alert
+          className="mb-4"
+          type={check.warnings.length ? 'warning' : 'success'}
+          showIcon
+          message={
+            check.warnings.length
+              ? `校验通过，${check.warnings.length} 条提醒`
+              : '校验通过，可以保存'
+          }
+          description={
+            <div className="text-[12px]">
+              <div className="ab-code break-all">{check.path}</div>
+              {check.exists && <div className="mt-1 text-amber">目标文件已存在，会先备份再覆盖</div>}
+              {check.warnings.length > 0 && (
+                <ul className="mb-0 mt-2 pl-4">
+                  {check.warnings.map((warning) => (
+                    <li key={warning}>{warning}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          }
+        />
+      )}
+
+      <Tabs
+        activeKey={tab}
+        onChange={setTab}
+        items={[
+          {
+            key: 'form',
+            label: '配置',
+            children: (
+              <Form form={form} layout="vertical" disabled={loading} className="pb-4">
+                <div className="grid grid-cols-2 gap-x-4">
+                  <Form.Item
+                    label="Agent ID"
+                    name="id"
+                    rules={[
+                      { required: true, message: '请填写 ID' },
+                      {
+                        pattern: /^[a-z0-9][a-z0-9._/-]*$/,
+                        message: '小写字母、数字、- _ / .，不能以 / 开头',
+                      },
+                    ]}
+                  >
+                    <Input placeholder="bw-fe" disabled={mode === 'edit'} className="ab-code" />
+                  </Form.Item>
+                  <Form.Item label="作用域" name="scope" rules={[{ required: true }]}>
+                    <Radio.Group
+                      disabled={mode === 'edit'}
+                      onChange={(event) => {
+                        if (event.target.value === 'project' && !form.getFieldValue('projectId')) {
+                          form.setFieldsValue({
+                            projectId: activeProjectId || projects[0]?.id || null,
+                          });
+                        }
+                      }}
+                    >
+                      <Radio.Button value="global">全局</Radio.Button>
+                      <Radio.Button
+                        value="project"
+                        disabled={!hasProject}
+                        title={hasProject ? '写入所选项目的 .opencode/agents' : '请先在「项目」页添加项目'}
+                      >
+                        项目级
+                      </Radio.Button>
+                    </Radio.Group>
+                  </Form.Item>
+                </div>
+
+                {scopeValue === 'project' && (
+                  <Form.Item
+                    label="项目目录"
+                    name="projectId"
+                    rules={[{ required: true, message: '请选择项目目录' }]}
+                    extra={mode === 'edit' ? '编辑时不能切换项目' : '项目级 Agent 会写入该目录的 .opencode/agents'}
+                  >
+                    <Select
+                      disabled={mode === 'edit' || !hasProject}
+                      placeholder="选择已加入的项目"
+                      options={projects.map((project) => ({
+                        value: project.id,
+                        label: `${project.name}${project.id === activeProjectId ? ' · 当前' : ''}`,
+                      }))}
+                    />
+                  </Form.Item>
+                )}
+
+                <Form.Item label="描述" name="description">
+                  <Input placeholder="一句话说明这个 Agent 负责什么" maxLength={400} />
+                </Form.Item>
+
+                <div className="grid grid-cols-3 gap-x-4">
+                  <Form.Item label="模式" name="mode" rules={[{ required: true }]}>
+                    <Select
+                      options={[
+                        { value: 'primary', label: 'primary · 主入口' },
+                        { value: 'subagent', label: 'subagent · 子代理' },
+                        { value: 'all', label: 'all · 两者皆可' },
+                      ]}
+                    />
+                  </Form.Item>
+                  <Form.Item label="模型" name="model" extra="留空则继承会话模型">
+                    <AutoComplete
+                      placeholder="provider/model"
+                      options={models.map((value) => ({ value }))}
+                      filterOption={(input, option) =>
+                        String(option?.value ?? '')
+                          .toLowerCase()
+                          .includes(input.toLowerCase())
+                      }
+                    />
+                  </Form.Item>
+                  <Form.Item label="步数上限" name="steps">
+                    <InputNumber min={1} max={200} placeholder="继承" className="!w-full" />
+                  </Form.Item>
+                </div>
+
+                <div className="grid grid-cols-2 gap-x-4">
+                  <Form.Item
+                    label="颜色"
+                    name="color"
+                    rules={[{ pattern: /^#[0-9a-fA-F]{6}$/, message: '#rrggbb' }]}
+                  >
+                    <Input
+                      className="ab-code"
+                      suffix={
+                        <span
+                          className="inline-block h-3.5 w-3.5 rounded-sm border border-line"
+                          style={{ background: watched?.color || 'transparent' }}
+                        />
+                      }
+                    />
+                  </Form.Item>
+                  <Form.Item label="可见性" name="hidden">
+                    <Select
+                      placeholder="正常显示"
+                      options={[
+                        { value: false, label: '正常显示' },
+                        { value: true, label: 'hidden · 不在列表展示' },
+                      ]}
+                    />
+                  </Form.Item>
+                </div>
+
+                <Form.Item label="权限规则" className="!mb-2">
+                  <div className="mb-1 text-[11px] text-muted">
+                    后匹配的规则优先。常用：edit / shell / read / skill / subagent。
+                  </div>
+                </Form.Item>
+                <Form.List name="permissions">
+                  {(fields, { add, remove }) => (
+                    <div className="mb-4 space-y-2">
+                      {fields.map((field) => (
+                        <div
+                          key={field.key}
+                          className="flex items-start gap-2 rounded-lg border border-line bg-white/60 px-2.5 py-2"
+                        >
+                          <Form.Item
+                            name={[field.name, 'action']}
+                            className="!mb-0 !w-[150px]"
+                            rules={[{ required: true }]}
+                          >
+                            <Select
+                              showSearch
+                              options={ACTIONS.map((value) => ({ value }))}
+                              placeholder="action"
+                            />
+                          </Form.Item>
+                          <Form.Item
+                            name={[field.name, 'resource']}
+                            className="!mb-0 flex-1"
+                            rules={[{ required: true }]}
+                          >
+                            <Input placeholder="* 或路径 / 命令模式" className="ab-code" />
+                          </Form.Item>
+                          <Form.Item
+                            name={[field.name, 'effect']}
+                            className="!mb-0 !w-[110px]"
+                            rules={[{ required: true }]}
+                          >
+                            <Select
+                              options={[
+                                { value: 'allow', label: 'allow' },
+                                { value: 'ask', label: 'ask' },
+                                { value: 'deny', label: 'deny' },
+                              ]}
+                            />
+                          </Form.Item>
+                          <Button
+                            type="text"
+                            danger
+                            icon={<DeleteOutlined />}
+                            onClick={() => remove(field.name)}
+                          />
+                        </div>
+                      ))}
+                      <Button
+                        type="dashed"
+                        icon={<PlusOutlined />}
+                        onClick={() => add({ action: 'read', resource: '*', effect: 'allow' })}
+                      >
+                        添加规则
+                      </Button>
+                    </div>
+                  )}
+                </Form.List>
+
+                <Form.Item
+                  label="System Prompt"
+                  name="body"
+                  rules={[{ required: true, message: '请填写 System Prompt' }]}
+                  extra="Markdown body 会被 OpenCode 当作该 Agent 的 system prompt。"
+                >
+                  <Input.TextArea
+                    rows={16}
+                    className="ab-code"
+                    placeholder={'你是 bw-web 前端开发 Agent。\n\n1. 先用 ab-bw-catalog 确认 app / 命令…'}
+                  />
+                </Form.Item>
+              </Form>
+            ),
+          },
+          {
+            key: 'preview',
+            label: '预览',
+            children: (
+              <div>
+                <div className="mb-3 flex items-center justify-between text-[11px] text-muted">
+                  <span>将写入的内容（本地预览，尚未落盘）</span>
+                  {check && <span className="ab-code">{shortPath(check.path, 3)}</span>}
+                </div>
+                <pre className="ab-code m-0 max-h-[620px] overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-[#fbf9f2] p-4 text-[12px] leading-6 text-ink">
+                  {check?.markdown ?? preview}
+                </pre>
+              </div>
+            ),
+          },
+        ]}
+      />
+    </Drawer>
+  );
+}

@@ -1,0 +1,164 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --ab-ink: #14211c;
+  --ab-paper: #f5f2e9;
+  --ab-panel: #fffdf7;
+  --ab-line: #e2dccd;
+  --ab-accent: #2c7a63;
+  --ab-amber: #b8792f;
+  --ab-danger: #b04a3f;
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+img {
+  max-width: 100%;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+#root > .ant-app {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background-color: var(--ab-paper);
+  color: var(--ab-ink);
+  font-family:
+    'Segoe UI Variable Display', 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui,
+    sans-serif;
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+textarea {
+  font-family: inherit;
+}
+
+a {
+  color: var(--ab-accent);
+}
+
+::selection {
+  background: #cfe6dc;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #cbc4b2;
+  border: 3px solid transparent;
+  background-clip: content-box;
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.ab-shell-bg {
+  background-color: var(--ab-paper);
+  background-image:
+    radial-gradient(circle at 12% 8%, rgba(44, 122, 99, 0.08), transparent 34%),
+    radial-gradient(circle at 88% 0%, rgba(184, 121, 47, 0.07), transparent 30%),
+    radial-gradient(rgba(20, 33, 28, 0.09) 1px, transparent 1px);
+  background-size:
+    auto,
+    auto,
+    22px 22px;
+  background-position:
+    0 0,
+    0 0,
+    0 0;
+}
+
+.mono-label {
+  font-family: 'Cascadia Code', 'Cascadia Mono', Consolas, monospace;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.ab-fade-in {
+  animation: ab-fade 260ms ease-out both;
+}
+
+@keyframes ab-fade {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.ab-card {
+  background: var(--ab-panel);
+  border: 1px solid var(--ab-line);
+  box-shadow: 0 1px 0 rgba(20, 33, 28, 0.04), 0 14px 36px -30px rgba(20, 33, 28, 0.45);
+}
+
+.ab-hairline {
+  border-bottom: 1px solid var(--ab-line);
+}
+
+.ab-code {
+  font-family: 'Cascadia Code', 'Cascadia Mono', Consolas, monospace;
+  font-size: 12px;
+}
+
+.ab-scroll {
+  scrollbar-gutter: stable;
+}
+
+/* antd tuning: keep the shell calm, avoid default heavy borders */
+.ant-table-wrapper .ant-table {
+  background: transparent;
+}
+
+.ant-table-wrapper .ant-table-thead > tr > th {
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-weight: 600;
+}
+
+.ant-btn {
+  font-weight: 500;
+}
+
+.ant-drawer .ant-drawer-body {
+  background: #fbf9f2;
+}
+
+.ant-form-item-label > label {
+  font-size: 12px;
+  color: #5f6f68;
+  font-weight: 600;
+}
