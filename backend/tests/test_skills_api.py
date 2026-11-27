@@ -73,7 +73,14 @@ def test_create_project_skill_uses_project_skills_dir(tmp_path: Path):
     )
 
     assert response.status_code == 200, response.text
-    target = settings.project_root / "skills" / "project-skill" / "SKILL.md"
+    target = (
+        settings.home
+        / "projects"
+        / settings.active_project_id
+        / "skills"
+        / "project-skill"
+        / "SKILL.md"
+    )
     assert target.exists()
     assert "项目级技能。" in target.read_text(encoding="utf-8")
 
@@ -139,7 +146,13 @@ def test_import_skill_copies_directory_and_sets_description_zh(tmp_path: Path, m
     assert result["dir"] == "remote-skill"
     assert result["descriptionZh"] == "远程导入的技能。"
 
-    target = settings.project_root / "skills" / "remote-skill"
+    target = (
+        settings.home
+        / "projects"
+        / settings.active_project_id
+        / "skills"
+        / "remote-skill"
+    )
     assert (target / "references" / "notes.md").read_text(encoding="utf-8") == "notes\n"
     assert "description_zh: 远程导入的技能。" in (target / "SKILL.md").read_text(
         encoding="utf-8"

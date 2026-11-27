@@ -55,18 +55,30 @@ def _pick_with_tkinter() -> str:
 
 
 @router.get("")
-def list_projects(settings: Settings = Depends(get_settings)) -> dict[str, Any]:
+def list_projects(
+    settings: Settings = Depends(get_settings),
+    opencode: OpenCodeService = Depends(get_opencode),
+) -> dict[str, Any]:
+    opencode.ensure_project_state()
     return _state(settings)
 
 
 @router.post("")
 def create_project(
-    payload: ProjectPayload, settings: Settings = Depends(get_settings)
+    payload: ProjectPayload,
+    settings: Settings = Depends(get_settings),
+    opencode: OpenCodeService = Depends(get_opencode),
 ) -> dict[str, Any]:
     project = settings.add_project(payload.path, payload.name)
+    opencode.ensure_project_state()
+    reload_result = None
+    if settings.active_project_id == project["id"]:
+        reload_result = opencode.activate_project(project["id"])
     state = _state(settings)
     state["ok"] = True
     state["project"] = project
+    if reload_result is not None:
+        state["reload"] = reload_result
     return state
 
 
@@ -79,11 +91,10 @@ def activate_project(
     settings: Settings = Depends(get_settings),
     opencode: OpenCodeService = Depends(get_opencode),
 ) -> dict[str, Any]:
-    project = settings.set_active_project(payload.projectId)
-    reload_result = opencode.reload(project["id"])
+    reload_result = opencode.activate_project(payload.projectId)
     state = _state(settings)
     state["ok"] = True
-    state["project"] = project
+    state["project"] = settings.project_by_id(payload.projectId)
     state["reload"] = reload_result
     return state
 
@@ -120,9 +131,12 @@ def update_project(
 
 @router.delete("/{project_id}")
 def delete_project(
-    project_id: str, settings: Settings = Depends(get_settings)
+    project_id: str,
+    settings: Settings = Depends(get_settings),
+    opencode: OpenCodeService = Depends(get_opencode),
 ) -> dict[str, Any]:
     settings.remove_project(project_id)
+    opencode.handle_project_removed(project_id)
     state = _state(settings)
     state["ok"] = True
     return state

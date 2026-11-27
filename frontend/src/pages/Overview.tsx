@@ -139,7 +139,7 @@ export default function Overview({ session, onNavigate, onCreateAgent }: Props) 
                 </Button>
               </div>
               <div className="mt-1 text-[11px] text-muted">
-                项目级 Agent / Skill 按项目目录隔离；切换当前项目不会改动全局配置。
+                项目级 Agent / Skill 保存在 AgentBoard；切换当前项目时同步到全局 OpenCode。
               </div>
             </div>
           </div>

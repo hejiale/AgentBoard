@@ -171,14 +171,18 @@ export default function AgentDrawer({
       const payload = await collect();
       const result = await postJson<SaveResult>('/agents', payload);
       modal.success({
-        title: '已写入并校验',
+        title: result.verified ? '已写入并校验' : '已保存到 AgentBoard',
         width: 560,
         content: (
           <div className="text-[13px] leading-6">
             <div className="ab-code break-all text-[12px] text-muted">{result.path}</div>
             <div className="mt-2">
               备份点 <span className="ab-code">{result.backupId}</span>
-              {result.reload?.ok ? ' · reload 成功' : ' · reload 有告警'}
+              {result.verified
+                ? result.reload?.ok
+                  ? ' · 已同步到全局并 reload'
+                  : ' · reload 有告警'
+                : ' · 项目未激活，暂未同步到全局'}
             </div>
             {result.warnings.length > 0 && (
               <ul className="mb-0 mt-3 pl-4 text-amber">
@@ -338,7 +342,7 @@ export default function AgentDrawer({
                     label="项目目录"
                     name="projectId"
                     rules={[{ required: true, message: '请选择项目目录' }]}
-                    extra={mode === 'edit' ? '编辑时不能切换项目' : '项目级 Agent 会写入该目录的 .opencode/agents'}
+                    extra={mode === 'edit' ? '编辑时不能切换项目' : '项目级 Agent 保存在 AgentBoard，切换到该项目时同步到全局 OpenCode'}
                   >
                     <Select
                       disabled={mode === 'edit' || !hasProject}

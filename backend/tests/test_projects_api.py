@@ -43,6 +43,7 @@ def test_projects_crud_and_activation(tmp_path: Path):
     activated = client.post("/api/projects/active", json={"projectId": third["id"]})
     assert activated.status_code == 200
     assert activated.json()["activeProjectId"] == third["id"]
+    assert activated.json()["projects"][0]["id"] == third["id"]
     assert activated.json()["reload"]["ok"] is True
 
     renamed = client.put(f"/api/projects/{second['id']}", json={"name": "改名项目"})

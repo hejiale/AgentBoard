@@ -6,7 +6,6 @@ import {
   Form,
   Input,
   Modal,
-  Select,
   Space,
   Table,
   Tag,
@@ -19,6 +18,7 @@ import {
   FolderOpenOutlined,
   PlusOutlined,
   ReloadOutlined,
+  SwapOutlined,
 } from '@ant-design/icons';
 import { api, postJson, putJson } from '../api';
 import type { SessionBootstrap } from '../api';
@@ -41,7 +41,7 @@ export default function Projects({ session, onChanged }: Props) {
   const [activeId, setActiveId] = useState(session.activeProjectId ?? '');
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [switching, setSwitching] = useState(false);
+  const [switchingId, setSwitchingId] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
   const [editor, setEditor] = useState<EditorState>({ open: false });
   const [form] = Form.useForm();
@@ -121,7 +121,7 @@ export default function Projects({ session, onChanged }: Props) {
 
   const activate = async (projectId: string) => {
     if (!projectId || projectId === activeId) return;
-    setSwitching(true);
+    setSwitchingId(projectId);
     try {
       const state = await postJson<
         ProjectsState & { reload?: { ok: boolean; output: string } }
@@ -139,7 +139,7 @@ export default function Projects({ session, onChanged }: Props) {
     } catch (err) {
       message.error((err as Error).message);
     } finally {
-      setSwitching(false);
+      setSwitchingId(null);
     }
   };
 
@@ -199,7 +199,7 @@ export default function Projects({ session, onChanged }: Props) {
             {record.path}
           </div>
           {!record.exists && (
-            <div className="mt-1 text-[11px] text-danger">目录不存在，请编辑或移除</div>
+            <div className="mt-1 text-[11px] text-danger">项目目录不存在；AgentBoard 备份仍保留</div>
           )}
         </div>
       ),
@@ -228,10 +228,25 @@ export default function Projects({ session, onChanged }: Props) {
     {
       title: '',
       key: 'actions',
-      width: 100,
+      width: 160,
       align: 'right',
       render: (_value, record) => (
         <Space size={0}>
+          {!record.active && (
+            <Tooltip title={record.exists ? '切换为当前项目' : '项目目录不存在，无法切换'}>
+              <Button
+                type="text"
+                size="small"
+                icon={<SwapOutlined />}
+                loading={switchingId === record.id}
+                disabled={
+                  !record.exists ||
+                  (switchingId !== null && switchingId !== record.id)
+                }
+                onClick={() => activate(record.id)}
+              />
+            </Tooltip>
+          )}
           <Tooltip title="编辑">
             <Button
               type="text"
@@ -261,7 +276,7 @@ export default function Projects({ session, onChanged }: Props) {
       <PageHeader
         eyebrow="Projects"
         title="项目目录"
-        description="管理多个本地项目。项目级 Agent / Skill 保存在各自项目目录里；切换当前项目后，Agents 和 Skills 会优先展示该项目的内容。"
+        description="管理多个本地项目。项目级 Agent / Skill 统一保存在 AgentBoard；切换当前项目时，会把该项目的副本同步到全局 OpenCode 配置，并移除上一个项目的副本。"
         actions={
           <>
             <Button icon={<ReloadOutlined />} onClick={load}>
@@ -283,34 +298,19 @@ export default function Projects({ session, onChanged }: Props) {
           <div className="ab-code mt-1 break-all text-[11px] text-muted">
             {active ? active.path : '添加项目后，项目级 Agent / Skill 才可用。'}
           </div>
+          {active && (
+            <div className="ab-code mt-1 break-all text-[10px] text-muted">
+              备份：{session.dataDir}\projects\{active.id}
+            </div>
+          )}
         </div>
         <div className="text-[11px] leading-6 text-muted">
-          <div>全局配置始终生效；项目级配置按项目目录隔离。</div>
-          <div>切换项目不需要重新应用配置，OpenCode 会按运行目录加载对应的 .opencode。</div>
+          <div>项目级内容保存在 AgentBoard，项目目录删除后备份仍然保留。</div>
+          <div>切换项目会把当前项目副本同步到 ~/.config/opencode，并自动 reload。</div>
         </div>
       </div>
 
       <div className="ab-card rounded-xl">
-        {projects.length > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3">
-            <div className="flex flex-wrap items-center gap-3">
-              <span className="mono-label text-[9px] text-muted">当前项目</span>
-              <Select
-                value={activeId || undefined}
-                onChange={activate}
-                loading={switching}
-                className="!w-[240px]"
-                placeholder="选择当前项目"
-                options={projects.map((project) => ({
-                  value: project.id,
-                  label: `${project.name}${project.id === activeId ? ' · 当前' : ''}`,
-                  disabled: !project.exists,
-                }))}
-              />
-            </div>
-            <span className="text-[11px] text-muted">切换后自动执行 opencode reload</span>
-          </div>
-        )}
         {projects.length === 0 && !loading ? (
           <Empty
             className="py-12"
@@ -374,9 +374,9 @@ export default function Projects({ session, onChanged }: Props) {
             <Input placeholder="例如 my-project" maxLength={80} />
           </Form.Item>
           <div className="rounded-lg border border-line bg-white/60 px-3 py-2.5 text-[11px] leading-6 text-muted">
-            项目级 Agent 写到 <span className="ab-code">&lt;项目&gt;/.opencode/agents</span>；
-            Skill 优先写到 <span className="ab-code">&lt;项目&gt;/skills</span>，不存在时用
-            <span className="ab-code"> .opencode/skills</span>。
+            新项目的项目级 Agent / Skill 会保存在 AgentBoard 的
+            <span className="ab-code"> projects/&lt;id&gt;/ </span>
+            下；切换当前项目时同步到全局 OpenCode，不会写入项目目录。
           </div>
         </Form>
       </Modal>

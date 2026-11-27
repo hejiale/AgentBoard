@@ -81,6 +81,7 @@ function ScopeField({
           label="项目目录"
           name="projectId"
           rules={[{ required: true, message: '请选择项目目录' }]}
+          extra="项目级内容保存在 AgentBoard，切换当前项目时同步到全局 OpenCode"
         >
           <Select
             placeholder="选择已加入的项目"
@@ -143,7 +144,13 @@ export default function SkillDrawer({
         okText: '知道了',
       });
     } else {
-      message.success(skillLabel(savedScope, result.skill?.dir ?? '') + ' 已写入并 reload');
+      message.success(
+        result.verified
+          ? result.reload?.ok
+            ? `${skillLabel(savedScope, result.skill?.dir ?? '')} 已写入并同步到全局`
+            : `${skillLabel(savedScope, result.skill?.dir ?? '')} 已写入，但 reload 有告警`
+          : `${skillLabel(savedScope, result.skill?.dir ?? '')} 已保存到 AgentBoard；项目未激活，暂未同步全局`,
+      );
     }
   };
 

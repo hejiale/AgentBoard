@@ -227,6 +227,8 @@ class Settings:
             item["exists"] = Path(project["path"]).is_dir()
             item["active"] = project["id"] == active
             result.append(item)
+        # Keep the current project at the top of the list.
+        result.sort(key=lambda item: not item["active"])
         return result
 
     def add_project(self, path: str, name: str | None = None) -> dict[str, Any]:

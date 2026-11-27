@@ -30,8 +30,8 @@ v0.1 已实现：
 
 - **概览**：OpenCode 版本、配置目录、当前项目 / 项目数量、Agents / Skills / 备份数量、Doctor 体检；
 - **项目目录**：维护多个本地项目，支持系统文件夹选择、编辑、移除、切换当前项目；切换后自动 `opencode reload`。旧版单一 `projectRoot` 会自动迁移为项目列表；
-- **Agents**：读取全局与各项目级 `agents/*.md`，按作用域 / 项目筛选；创建时可选全局或某个项目，列表优先展示当前项目；
-- **Skills**：读取全局与项目级 `SKILL.md`；支持本地新建、远程导入（GitHub 目录 / 文件、原始 `SKILL.md`、zip / tar.gz）、中文描述（`description_zh`）、全局 / 项目级作用域；
+- **Agents**：读取全局与 AgentBoard 项目级备份，按作用域 / 项目筛选；创建时可选全局或某个项目；项目级内容在切换当前项目时同步到全局；
+- **Skills**：读取全局与 AgentBoard 项目级备份；支持本地新建、远程导入（GitHub 目录 / 文件、原始 `SKILL.md`、zip / tar.gz）、中文描述（`description_zh`）、全局 / 项目级作用域；切换项目时同步当前项目副本到全局；
 - **安全写入**：写入前快照到 `%LOCALAPPDATA%\AgentBoard\backups`，写入后以目标项目为 cwd 执行 `opencode reload` + `opencode debug agents` 校验，失败自动回滚；Skill 写入带重试与回滚；
 - **历史**：文件级备份列表与一键回滚；
 - **Browser Lab**：固定使用 Microsoft Edge（独立 profile + CDP），采集 console / pageerror / 4xx / 失败请求 / 整页截图；
@@ -40,7 +40,7 @@ v0.1 已实现：
 
 本版暂不含：Pack 导入导出、MCP 管理、模型配置、知识库、Dev Cockpit 启动子应用、Playwright 用例生成、Skill 市场搜索与版本更新。这些按 README 后续阶段推进。
 
-> 项目模型：AgentBoard 可同时登记多个项目目录。项目级 Agent 写入 `<项目>/.opencode/agents`，项目级 Skill 优先写入 `<项目>/skills`，不存在时使用 `<项目>/.opencode/skills`。OpenCode 会按运行目录加载对应项目配置，切换项目不需要把内容汇总到全局配置。
+> 项目模型：项目级 Agent / Skill 统一保存在 AgentBoard 的 `projects/<projectId>/` 备份中，不写入项目目录。切换当前项目时，把该项目副本复制到 `~/.config/opencode`，并移除上一个项目的副本；被覆盖的同名全局文件会备份，切走时恢复。项目目录只用于标识和 `opencode` cwd，删除项目目录不会丢失 AgentBoard 备份。
 
 ---
 
@@ -106,13 +106,14 @@ opencode reload + 校验
 
 ### 2.1 项目目录
 
-AgentBoard 维护一个**项目目录列表**：每个登记的项目都有自己的项目级 Agent / Skill，可以在「项目」页新增、编辑、移除，并设置「当前项目」。当前项目用于：
+AgentBoard 维护一个**项目目录列表**：每个登记项目都有独立的项目级 Agent / Skill 备份（保存在 AgentBoard），可以在「项目」页新增、编辑、移除，并设置「当前项目」。当前项目用于：
 
 - Agents / Skills 默认筛选与排序；
 - 创建项目级内容时的默认目标；
+- 决定哪一份项目备份同步到 `~/.config/opencode`；
 - `opencode reload` / `opencode debug agents` 的工作目录。
 
-首个接入项目是 `D:\bw-online\bw-web`。它原本是 v1 前端 Agent / Skill 的参考来源，现在作为普通项目目录管理；`skills/` 直接作为该项目的项目级 Skill 目录。
+首个接入项目是 `D:\bw-online\bw-web`。它原本是 v1 前端 Agent / Skill 的参考来源，现在作为普通项目目录管理。项目内原有的 `skills/` 与 `.opencode/agents` 会在升级后迁移到 AgentBoard 备份，并保留迁移快照。
 
 该项目具备：
 
@@ -123,9 +124,11 @@ AgentBoard 维护一个**项目目录列表**：每个登记的项目都有自�
 - 已有 2 个 Cursor skills（`.cursor/skills/`）；
 - 23KB 项目规范（`.cursor/rules/rules.mdc`）；
 - 完整的 `README.md`、`apps/README.md`、`docs/*.md`（微前端、构建部署、运行时流程、技术设计）；
-- 现有 `opencode.json` 只注册了 `./skills`，与 AgentBoard 的项目级 Skill 目录一致。
+- 现有 `opencode.json` 注册了 `./skills`；升级后这些 Skill 会迁移到 AgentBoard 项目备份，`skills/` 目录不再由 AgentBoard 写入。
 
 > `D:\bw-web` 是另一份旧副本（React 18 / Vite 6），不要误加入项目列表。
+
+**升级迁移**：启动时会扫描每个项目的 `.opencode/agents`、`skills/`、`.opencode/skills/`，把内容复制到 AgentBoard 的 `projects/<id>/`，同时在 `%LOCALAPPDATA%\AgentBoard\migrations/<timestamp>/` 留一份迁移快照，然后从项目目录移除。这样项目目录不再包含 AgentBoard 管理的项目级内容，但备份不会随项目丢失。
 
 ### 2.2 OpenCode V2 扩展点
 
@@ -218,18 +221,18 @@ bw-fe-verify 按 Definition of Done 给出通过 / 不通过
 
 ### 4.1 写入位置
 
-| 产物 | 全局位置 | 项目级位置 | 生效 / 校验 |
+| 产物 | 全局位置 | 项目级备份（AgentBoard） | 生效 / 校验 |
 |---|---|---|---|
-| Agent | `~/.config/opencode/agents/<id>.md` | `<项目>/.opencode/agents/<id>.md` | `opencode debug agents`（cwd = 项目） |
-| Skill | `~/.config/opencode/skills/<id>/SKILL.md` | `<项目>/skills/<id>/SKILL.md`，没有 `skills/` 时用 `<项目>/.opencode/skills/<id>/SKILL.md` | `opencode reload` |
-| Command | `~/.config/opencode/commands/<id>.md` | `<项目>/.opencode/commands/<id>.md` | 命令列表 / `opencode reload` |
-| MCP | `~/.config/opencode/opencode.jsonc` → `mcp.servers` | 后续支持项目级 JSONC | `opencode mcp list` |
+| Agent | `~/.config/opencode/agents/<id>.md` | `%LOCALAPPDATA%\AgentBoard\projects\<id>\agents\<id>.md` | 切换项目时复制到全局，`opencode debug agents`（cwd = 项目） |
+| Skill | `~/.config/opencode/skills/<id>/SKILL.md` | `%LOCALAPPDATA%\AgentBoard\projects\<id>\skills\<id>/` | 切换项目时复制到全局，`opencode reload` |
+| Command | `~/.config/opencode/commands/<id>.md` | 后续支持 | 命令列表 / `opencode reload` |
+| MCP | `~/.config/opencode/opencode.jsonc` → `mcp.servers` | 后续支持 | `opencode mcp list` |
 | 默认 Agent | 同上 → `default_agent` | 后续支持 | `opencode debug config` |
 | 指令 / 参考 | 同上 → `instructions` / `references` | 后续支持 | `opencode reload` |
 
 > 不硬编码全局路径。启动时优先用 `opencode debug paths` 获取真实目录，兼容 `XDG_CONFIG_HOME` 和 `%ProgramData%\opencode`。
 
-**多项目加载原则**：OpenCode 在某个目录启动时，会同时加载全局配置和该目录的项目级配置。AgentBoard 不需要把各项目的 Agent / Skill 复制到全局；切换「当前项目」只影响 AgentBoard 的默认筛选、写入目标与 reload cwd。
+**切换项目时**：AgentBoard 先把上一个项目复制到全局的 Agent / Skill 移除（如有同名全局文件则恢复备份），再把当前项目的备份复制到 `~/.config/opencode`，最后执行 `opencode reload`。因此项目级内容只在 AgentBoard 当前项目下“生效”，但物理位置是全局配置；如果绕过 AgentBoard 在别的项目启动 OpenCode，会看到当前激活项目的副本。
 
 ### 4.2 V2 字段约定
 
@@ -307,7 +310,7 @@ packs/bw-web/
 - 权限构建器：只读、可编辑、可执行命令、禁止外部目录等；
 - 从自然语言生成 Agent（后续）；
 - 校验：模型是否存在、权限 action 是否合法、引用的 skill / command 是否存在、是否误用 V1 字段；
-- 保存后以目标项目为 cwd 执行 reload + `opencode debug agents`，失败自动回滚；
+- 保存到 AgentBoard 项目备份；如果该项目就是当前项目，立即同步到全局并以项目为 cwd 执行 reload + `opencode debug agents`，失败自动回滚；
 - 试跑：可选调用 `opencode run --agent <id> --format json`，在指定目录跑一个最小任务（后续）；
 - 版本与 diff（后续）。
 
@@ -678,7 +681,9 @@ AgentBoard 的生成能力（Agent 生成、MCP 生成、Prompt 生成）需要�
   ↓
 选择全局或项目级 + 可选中文描述
   ↓
-复制到 <目标>/skills/<id>/ 或 <目标>/.opencode/skills/<id>/
+复制到 AgentBoard 的 projects/<id>/skills/<id>/
+  ↓
+如果项目是当前项目，再同步到 ~/.config/opencode/skills/<id>/
   ↓
 opencode reload + 列表校验，失败删除新目录
 ```
@@ -1251,6 +1256,18 @@ AgentBoard/
 
 后续阶段会在 `backend/agentboard/services/` 下继续增加 `mcp/`、`knowledge/`、`runtime/`、`checks/`、`impact/`，并在根目录增加 `packs/` 与 `packaging/`。
 
+数据目录（`%LOCALAPPDATA%\AgentBoard`）：
+
+```text
+projects/<projectId>/agents/      # 项目级 Agent 主副本
+projects/<projectId>/skills/      # 项目级 Skill 主副本
+project-overlay.json              # 当前项目复制到全局的清单
+overlay-backups/                  # 被项目级同名文件覆盖的全局文件
+migrations/                       # 旧项目内 Agent / Skill 的迁移快照
+backups/                          # Agent / Skill 写入前的备份与回滚点
+logs/agentboard.log
+```
+
 Python 依赖统一用 `uv` 管理，锁 `uv.lock`。
 
 ---
@@ -1260,7 +1277,7 @@ Python 依赖统一用 `uv` 管理，锁 `uv.lock`。
 | 阶段 | 内容 | 验收标准 |
 |---|---|---|
 | **Phase 0**（3–5 天） | 技术验证：pywebview + FastAPI 起窗口；写一个 Agent / Command / Skill；用 CLI 加一个 MCP；配置一个自定义 provider 并同步到 OpenCode；使用内置 `bge-small-zh-v1.5` 验证 sqlite-vec；**启动 main + bm 并用 Playwright 打开页面拿到 console**；回滚成功 | 全局配置可被安全修改并恢复；自定义模型在 `opencode models` 中可见；本地向量检索跑通；浏览器能拿到 console / 页面截图 |
-| **Phase 0.5**（已完成） | 多项目目录、项目级 Agent / Skill、Skill 本地新建 / 远程导入、固定布局、桌面图标 | 项目可增删改 / 切换并自动 reload；全局与项目级内容隔离；Skill 可从 GitHub / zip 导入并写入目标作用域 |
+| **Phase 0.5**（已完成） | 多项目目录、AgentBoard 项目级备份、切换项目全局切换、Skill 本地新建 / 远程导入、固定布局、桌面图标 | 项目可增删改 / 切换并自动 reload；项目级内容不写入项目目录；Skill 可从 GitHub / zip 导入并写入目标作用域 |
 | **Phase 1**（3 周） | v0.1 基础设施：Pack 模型、Agent / Command / Skill 管理、MCP 增删改查与测试、模型配置 v1（provider / 自定义模型 / Embedding / 角色绑定 / 同步 OpenCode）、bw-web 导入、diff / apply / rollback、Doctor | 导入 bw-web，一键应用，`opencode debug agents` + `mcp list` 通过，可回滚 |
 | **Phase 2**（4 周） | v0.2 精确上下文：知识库（本地存储、增量同步、jieba + FTS5、hybrid 向量检索、KB MCP）、`ab-bw-catalog`、`ab-bw-i18n`、`ab-bw-api`、`ab-bw-impact`；第一批 5 个 Agent | hybrid 在评测集上优于纯 FTS；能查到 app / ODM / i18n key / 接口类型 / 影响面；第一批 Agent 可日常使用 |
 | **Phase 3**（4 周） | v0.3 开发 / 调试 / 自测：Dev Cockpit（启动 / 端口 / 日志 / 环境）、`ab-bw-checks`、Browser Lab、`bw-fe-debug` / `bw-fe-test` / `bw-fe-verify`、Definition of Done | 走通一次完整闭环：起 main + 子应用 → 打开页面 → 复现错误 → 修复 → 跑检查 → 重新验证 → 产出证据包 |
@@ -1281,6 +1298,10 @@ Python 依赖统一用 `uv` 管理，锁 `uv.lock`。
 | OpenCode V2 字段 / CLI 变化 | 隔离 `opencode` adapter；锁定验证版本；用 `opencode debug` 做契约测试 |
 | 改坏 `opencode.jsonc` | CLI 优先；JSONC Patch 单测；备份；`reload` 校验；失败自动回滚 |
 | 全局配置冲突 | `ab-*` / `bw-*` 命名空间；manifest + hash；冲突时三方 diff |
+| 项目级全局切换被外部会话看到 | 明确说明这是 AgentBoard 的“当前项目”语义；切换只由 AgentBoard 触发；同名全局文件备份并在切走时恢复 |
+| 切换项目中断 / 全局副本残留 | overlay manifest + 启动时 reconcile；切换前保留替换备份；失败回滚上一个项目 |
+| 项目目录删除导致配置丢失 | 项目级 Agent / Skill 以 AgentBoard `projects/<id>/` 为主副本；项目目录只作为路径 / cwd |
+| 旧项目内配置迁移 | 迁移前写入 `%LOCALAPPDATA%\AgentBoard\migrations/<timestamp>/`；迁移后从项目目录移除 |
 | 生成的 MCP 不安全 | 规格先行；代码预览；静态检查；沙箱测试；默认只读；不自动启用 |
 | dev server 进程残留 / 端口冲突 | 端口映射 + 就绪检测；Windows 杀进程树；启动前检查端口；禁止任意 shell |
 | 浏览器登录态 / 云效 profile 不稳定 | 独立 Chrome profile；启动前健康检查；登录失效时明确提示，不盲目重试 |
@@ -1312,7 +1333,7 @@ Python 依赖统一用 `uv` 管理，锁 `uv.lock`。
 | 项 | 结论 |
 |---|---|
 | 目标仓库 | `D:\bw-online\bw-web`，作为首个登记项目 |
-| 项目模型 | 维护多个项目目录；项目级 Agent / Skill 保存在各自项目内，切换当前项目不汇总到全局 |
+| 项目模型 | 维护多个项目目录；项目级 Agent / Skill 统一备份在 AgentBoard，切换当前项目时同步到全局并移除上一份；项目删除不影响备份 |
 | 桌面壳 | pywebview + FastAPI（已实现；窗口 / 任务栏使用 AgentBoard 图标） |
 | 知识库存储 | 本地 SQLite，默认不上云 |
 | 知识库集合 | v1 只建 `bw-web` 一个集合 |
@@ -1337,7 +1358,7 @@ Python 依赖统一用 `uv` 管理，锁 `uv.lock`。
 
 当前已跑通的最小闭环：
 
-> 多项目目录 → 项目级 Agent / Skill → 本地新建 / 远程导入 → 写入目标项目或全局 → reload + 校验 → 备份 / 回滚。
+> 多项目目录 → 项目级 Agent / Skill 备份在 AgentBoard → 本地新建 / 远程导入 → 切换项目时同步到全局 → reload + 校验 → 备份 / 回滚。
 
 接下来优先补：
 

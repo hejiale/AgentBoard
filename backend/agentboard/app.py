@@ -45,6 +45,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         log.info("AgentBoard %s starting (home=%s)", __version__, settings.home)
+        try:
+            opencode.ensure_project_state()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("project store initialisation failed: %s", exc)
         yield
         await browser_manager.shutdown()
 

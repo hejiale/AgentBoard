@@ -118,6 +118,7 @@ export interface SkillSaveResult {
   warnings: string[];
   reload: { ok: boolean; output: string };
   source?: string;
+  verified?: boolean;
 }
 
 export interface BackupFile {

@@ -93,6 +93,8 @@ class OpenCodeService:
         self._models: list[str] | None = None
         self._models_at = 0.0
         self._version: str | None = None
+        self._project_state_ready = False
+        self._project_state_signature: tuple[tuple[str, str], ...] | None = None
 
     # ----------------------------------------------------------------- paths
     def paths(self, refresh: bool = False) -> dict[str, str]:
@@ -137,6 +139,298 @@ class OpenCodeService:
         projects.sort(key=lambda item: (not item["active"], item["name"].lower()))
         return projects
 
+    # ------------------------------------------------------- project store
+    def _store_root(self, project_id: str) -> Path:
+        return self.settings.home / "projects" / project_id
+
+    def _store_agents(self, project_id: str) -> Path:
+        return self._store_root(project_id) / "agents"
+
+    def _store_skills(self, project_id: str) -> Path:
+        return self._store_root(project_id) / "skills"
+
+    def _overlay_path(self) -> Path:
+        return self.settings.home / "project-overlay.json"
+
+    def _read_overlay(self) -> dict[str, Any]:
+        path = self._overlay_path()
+        if not path.exists():
+            return {"version": 1, "activeProjectId": "", "items": []}
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {"version": 1, "activeProjectId": "", "items": []}
+        data.setdefault("version", 1)
+        data.setdefault("activeProjectId", "")
+        data.setdefault("items", [])
+        return data
+
+    def _write_overlay(self, data: dict[str, Any]) -> None:
+        path = self._overlay_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        for attempt in range(6):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if attempt == 5:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
+
+    @staticmethod
+    def _remove_path(path: Path) -> None:
+        if path.is_dir():
+            shutil.rmtree(path, ignore_errors=True)
+        elif path.exists():
+            path.unlink()
+
+    def _backup_overlay_target(self, target: Path, kind: str, rel: Path) -> str:
+        root = (
+            self.settings.home
+            / "overlay-backups"
+            / f"{datetime.now():%Y%m%d-%H%M%S-%f}"
+            / kind
+            / rel
+        )
+        root.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(target), str(root))
+        return str(root)
+
+    def _overlay_managed(self) -> tuple[set[Path], set[Path]]:
+        agent_targets: set[Path] = set()
+        skill_targets: set[Path] = set()
+        for item in self._read_overlay().get("items", []):
+            target = Path(item.get("target", ""))
+            try:
+                resolved = target.resolve()
+            except OSError:
+                resolved = target
+            if item.get("kind") == "agent":
+                agent_targets.add(resolved)
+            elif item.get("kind") == "skill":
+                skill_targets.add(resolved)
+        return agent_targets, skill_targets
+
+    def _remove_overlay(self, adopt: bool = True) -> None:
+        data = self._read_overlay()
+        for item in data.get("items", []):
+            kind = item.get("kind")
+            target = Path(item.get("target", ""))
+            source = Path(item.get("store", ""))
+            if target.exists():
+                if adopt and str(source):
+                    if kind == "agent":
+                        source.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(target, source)
+                    elif kind == "skill" and target.is_dir():
+                        if source.exists():
+                            shutil.rmtree(source, ignore_errors=True)
+                        source.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copytree(target, source)
+                self._remove_path(target)
+            replaced = item.get("replaced")
+            if replaced and Path(replaced).exists():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                self._remove_path(target)
+                shutil.move(replaced, target)
+        data["items"] = []
+        data["activeProjectId"] = ""
+        self._write_overlay(data)
+
+    def _apply_overlay(self, project_id: str) -> None:
+        self._remove_overlay(adopt=True)
+        global_agents = self.config_dir() / "agents"
+        global_skills = self.config_dir() / "skills"
+        items: list[dict[str, Any]] = []
+
+        store_agents = self._store_agents(project_id)
+        if store_agents.is_dir():
+            for source in sorted(store_agents.rglob("*.md")):
+                rel = source.relative_to(store_agents)
+                target = global_agents / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                replaced = (
+                    self._backup_overlay_target(target, "agents", rel)
+                    if target.exists()
+                    else None
+                )
+                shutil.copy2(source, target)
+                items.append(
+                    {
+                        "kind": "agent",
+                        "id": rel.as_posix()[:-3],
+                        "store": str(source),
+                        "target": str(target),
+                        "replaced": replaced,
+                    }
+                )
+
+        store_skills = self._store_skills(project_id)
+        if store_skills.is_dir():
+            for skill_md in sorted(store_skills.rglob("SKILL.md")):
+                source_dir = skill_md.parent
+                rel = source_dir.relative_to(store_skills)
+                target = global_skills / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                replaced = (
+                    self._backup_overlay_target(target, "skills", rel)
+                    if target.exists()
+                    else None
+                )
+                shutil.copytree(source_dir, target)
+                items.append(
+                    {
+                        "kind": "skill",
+                        "id": rel.as_posix(),
+                        "store": str(source_dir),
+                        "target": str(target),
+                        "replaced": replaced,
+                    }
+                )
+
+        self._write_overlay(
+            {
+                "version": 1,
+                "activeProjectId": project_id,
+                "updatedAt": datetime.now().isoformat(timespec="seconds"),
+                "items": items,
+            }
+        )
+
+    def _overlay_consistent(self, project_id: str) -> bool:
+        data = self._read_overlay()
+        if data.get("activeProjectId") != project_id:
+            return False
+        for item in data.get("items", []):
+            if not Path(item.get("target", "")).exists():
+                return False
+        return True
+
+    def _reconcile_overlay(self) -> None:
+        active = self.settings.active_project_id
+        data = self._read_overlay()
+        if not active:
+            if data.get("items"):
+                self._remove_overlay(adopt=True)
+            return
+        if self._overlay_consistent(active):
+            return
+        has_store_items = any(
+            path.is_file() for path in self._store_agents(active).rglob("*.md")
+        ) or any(
+            path.is_file() for path in self._store_skills(active).rglob("SKILL.md")
+        )
+        if not has_store_items and not data.get("items"):
+            self._write_overlay(
+                {"version": 1, "activeProjectId": active, "items": []}
+            )
+            return
+        try:
+            self._apply_overlay(active)
+            self.reload(active)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("project overlay reconcile failed: %s", exc)
+
+    def _migrate_legacy_project(self, project: dict[str, Any], backup_root: Path) -> None:
+        base = Path(project["path"])
+        if not base.is_dir():
+            return
+        store_agents = self._store_agents(project["id"])
+        store_skills = self._store_skills(project["id"])
+        agent_root = base / ".opencode" / "agents"
+        if agent_root.is_dir():
+            for source in sorted(agent_root.rglob("*.md")):
+                rel = source.relative_to(agent_root)
+                backup = backup_root / "agents" / rel
+                backup.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, backup)
+                destination = store_agents / rel
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, destination)
+                source.unlink()
+                log.info("migrated project agent %s:%s", project["id"], rel.as_posix())
+
+        for skills_root in (base / "skills", base / ".opencode" / "skills"):
+            if not skills_root.is_dir():
+                continue
+            for skill_md in sorted(skills_root.rglob("SKILL.md")):
+                source_dir = skill_md.parent
+                rel = source_dir.relative_to(skills_root)
+                backup = backup_root / "skills" / rel
+                backup.parent.mkdir(parents=True, exist_ok=True)
+                if backup.exists():
+                    shutil.rmtree(backup)
+                shutil.copytree(source_dir, backup)
+                destination = store_skills / rel
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(source_dir, destination, dirs_exist_ok=True)
+                shutil.rmtree(source_dir)
+                log.info("migrated project skill %s:%s", project["id"], rel.as_posix())
+
+    def ensure_project_state(self) -> None:
+        signature = tuple(
+            (project["id"], project["path"]) for project in self.settings.projects
+        )
+        if self._project_state_ready and signature == self._project_state_signature:
+            return
+        self._project_state_ready = True
+        self._project_state_signature = signature
+        if not self.settings.projects:
+            return
+        backup_root = (
+            self.settings.home
+            / "migrations"
+            / f"{datetime.now():%Y%m%d-%H%M%S-%f}"
+        )
+        for project in self.settings.projects:
+            try:
+                self._migrate_legacy_project(project, backup_root / project["id"])
+            except Exception as exc:  # noqa: BLE001
+                log.warning("migrate project %s failed: %s", project["id"], exc)
+        self._reconcile_overlay()
+
+    def activate_project(self, project_id: str) -> dict[str, Any]:
+        project = self.require_project(project_id)
+        self.ensure_project_state()
+        previous = self.settings.active_project_id
+        if previous == project_id:
+            self._apply_overlay(project_id)
+            return self.reload(project_id)
+        self.settings.set_active_project(project_id)
+        try:
+            self._apply_overlay(project_id)
+            result = self.reload(project_id)
+        except Exception:
+            try:
+                if previous:
+                    self.settings.set_active_project(previous)
+                    self._apply_overlay(previous)
+                    self.reload(previous)
+                else:
+                    self._remove_overlay(adopt=False)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("project overlay rollback failed: %s", exc)
+            raise
+        if not result.get("ok"):
+            log.warning("project switch reload failed: %s", result.get("output", ""))
+        return result
+
+    def handle_project_removed(self, project_id: str) -> None:
+        manifest_active = self._read_overlay().get("activeProjectId")
+        if manifest_active == project_id:
+            self._remove_overlay(adopt=True)
+            remaining = self.settings.active_project_id
+            if remaining:
+                try:
+                    self._apply_overlay(remaining)
+                    self.reload(remaining)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("overlay after project removal failed: %s", exc)
+
     def project_dir(self, project_id: str | None = None) -> Path:
         project = self.settings.project_by_id(project_id)
         if project is None:
@@ -158,6 +452,7 @@ class OpenCodeService:
         return project
 
     def agent_roots(self) -> list[dict[str, Any]]:
+        self.ensure_project_state()
         roots: list[dict[str, Any]] = [
             {
                 "scope": "global",
@@ -173,7 +468,7 @@ class OpenCodeService:
                     "scope": "project",
                     "projectId": project["id"],
                     "projectName": project["name"],
-                    "base": Path(project["path"]) / ".opencode" / "agents",
+                    "base": self._store_agents(project["id"]),
                     "active": project["active"],
                 }
             )
@@ -218,7 +513,7 @@ class OpenCodeService:
     def _target(self, agent_id: str, scope: str, project_id: str | None = None) -> Path:
         if scope == "project":
             project = self.require_project(project_id)
-            base = Path(project["path"]) / ".opencode" / "agents"
+            base = self._store_agents(project["id"])
         elif scope == "global":
             base = self.config_dir() / "agents"
         else:
@@ -229,7 +524,9 @@ class OpenCodeService:
         return target
 
     def list_agents(self) -> list[dict[str, Any]]:
+        self.ensure_project_state()
         owned = self.backups.owned()
+        overlay_agents, _ = self._overlay_managed()
         result: list[dict[str, Any]] = []
         for root in self.agent_roots():
             base: Path = root["base"]
@@ -238,6 +535,8 @@ class OpenCodeService:
             scope = root["scope"]
             project_id = root["projectId"]
             for path in sorted(base.rglob("*.md")):
+                if scope == "global" and path.resolve() in overlay_agents:
+                    continue
                 try:
                     text = path.read_text(encoding="utf-8", errors="replace")
                 except OSError:
@@ -353,10 +652,17 @@ class OpenCodeService:
         return warnings
 
     def save_agent(self, payload: dict[str, Any]) -> dict[str, Any]:
+        self.ensure_project_state()
         agent_id = payload["id"]
         scope = payload["scope"]
         project_id = self._resolve_project_id(scope, payload.get("projectId"))
         target = self._target(agent_id, scope, project_id)
+        if scope == "global":
+            overlay_agents, _ = self._overlay_managed()
+            if target.resolve() in overlay_agents:
+                raise ValueError(
+                    "该 Agent ID 当前被活动项目的项目级备份占用，请切换项目或换一个 ID。"
+                )
         preview = self.preview_agent(payload)
         target.parent.mkdir(parents=True, exist_ok=True)
 
@@ -374,10 +680,31 @@ class OpenCodeService:
         tmp.write_text(preview["markdown"], encoding="utf-8", newline="\n")
         os.replace(tmp, target)
 
-        reload_result = self.reload(project_id)
-        visible = self._agent_visible(agent_id, project_id)
+        active = scope == "global" or self.settings.active_project_id == project_id
+        try:
+            if scope == "project" and active:
+                reload_result = self.activate_project(project_id)
+            elif scope == "global":
+                reload_result = self.reload()
+            else:
+                reload_result = {"ok": True, "output": "项目未激活，未同步到全局"}
+            visible = self._agent_visible(agent_id, project_id) if active else True
+        except Exception:
+            self.backups.rollback(snapshot["id"])
+            if scope == "project" and active:
+                try:
+                    self.activate_project(project_id)
+                except Exception:  # noqa: BLE001
+                    pass
+            raise
+
         if not visible:
             self.backups.rollback(snapshot["id"])
+            if scope == "project" and active:
+                try:
+                    self.activate_project(project_id)
+                except Exception:  # noqa: BLE001
+                    pass
             raise ValueError(
                 "写入后 OpenCode 未发现该 Agent，已自动回滚。"
                 f"请检查 frontmatter 与 opencode reload 输出：{reload_result.get('output', '')[:300]}"
@@ -390,28 +717,48 @@ class OpenCodeService:
             "backupId": snapshot["id"],
             "warnings": preview["warnings"],
             "reload": reload_result,
-            "verified": True,
+            "verified": active,
         }
 
     def delete_agent(
         self, agent_id: str, scope: str, project_id: str | None = None
     ) -> dict[str, Any]:
+        self.ensure_project_state()
         project_id = self._resolve_project_id(scope, project_id)
         target = self._target(agent_id, scope, project_id)
         if not target.exists():
             raise ValueError(f"Agent 不存在: {scope}:{agent_id}")
+        if scope == "global":
+            overlay_agents, _ = self._overlay_managed()
+            if target.resolve() in overlay_agents:
+                raise ValueError(
+                    "该 Agent 当前被活动项目的项目级备份占用，请切换项目后再操作。"
+                )
         owned_key = self._owned_key(scope, agent_id, project_id)
         project = self.settings.project_by_id(project_id) if scope == "project" else None
         label = f"{project['name']}:{agent_id}" if project else f"global:{agent_id}"
         snapshot = self.backups.snapshot([target], "delete-agent", label)
         target.unlink()
         self.backups.unmark_owned(scope, owned_key)
-        reload_result = self.reload(project_id)
+        active = scope == "global" or self.settings.active_project_id == project_id
+        try:
+            if scope == "project" and active:
+                reload_result = self.activate_project(project_id)
+            else:
+                reload_result = self.reload(project_id)
+        except Exception:
+            self.backups.rollback(snapshot["id"])
+            if scope == "project" and active:
+                try:
+                    self.activate_project(project_id)
+                except Exception:  # noqa: BLE001
+                    pass
+            raise
         return {
             "ok": True,
             "backupId": snapshot["id"],
             "reload": reload_result,
-            "stillVisible": self._agent_visible(agent_id, project_id),
+            "stillVisible": self._agent_visible(agent_id, project_id) if active else False,
         }
 
     def _agent_visible(self, agent_id: str, project_id: str | None = None) -> bool:
@@ -450,11 +797,6 @@ class OpenCodeService:
             return {"ok": False, "output": str(exc)}
 
     # ---------------------------------------------------------------- skills
-    @staticmethod
-    def _project_skill_dirs(project: dict[str, Any]) -> tuple[Path, Path]:
-        base = Path(project["path"])
-        return base / "skills", base / ".opencode" / "skills"
-
     def skill_locations(self) -> list[dict[str, Any]]:
         locations: list[dict[str, Any]] = [
             {
@@ -466,21 +808,21 @@ class OpenCodeService:
             }
         ]
         for project in self.project_scopes():
-            preferred, fallback = self._project_skill_dirs(project)
-            for base in (preferred, fallback):
-                if base.exists():
-                    locations.append(
-                        {
-                            "scope": "project",
-                            "projectId": project["id"],
-                            "projectName": project["name"],
-                            "path": str(base),
-                            "active": project["active"],
-                        }
-                    )
+            base = self._store_skills(project["id"])
+            if base.exists():
+                locations.append(
+                    {
+                        "scope": "project",
+                        "projectId": project["id"],
+                        "projectName": project["name"],
+                        "path": str(base),
+                        "active": project["active"],
+                    }
+                )
         return locations
 
     def skill_roots(self) -> list[dict[str, Any]]:
+        self.ensure_project_state()
         roots: list[dict[str, Any]] = [
             {
                 "scope": "global",
@@ -491,23 +833,22 @@ class OpenCodeService:
             }
         ]
         for project in self.project_scopes():
-            # ``skills/`` is used by bw-web's opencode.json;
-            # ``.opencode/skills`` is the OpenCode convention.
-            preferred, fallback = self._project_skill_dirs(project)
-            for base in (preferred, fallback):
-                if base.exists():
-                    roots.append(
-                        {
-                            "scope": "project",
-                            "projectId": project["id"],
-                            "projectName": project["name"],
-                            "base": base,
-                            "active": project["active"],
-                        }
-                    )
+            base = self._store_skills(project["id"])
+            if base.exists():
+                roots.append(
+                    {
+                        "scope": "project",
+                        "projectId": project["id"],
+                        "projectName": project["name"],
+                        "base": base,
+                        "active": project["active"],
+                    }
+                )
         return roots
 
     def list_skills(self) -> list[dict[str, Any]]:
+        self.ensure_project_state()
+        _, overlay_skills = self._overlay_managed()
         seen: set[tuple[str, str]] = set()
         result: list[dict[str, Any]] = []
         for root in self.skill_roots():
@@ -515,6 +856,13 @@ class OpenCodeService:
             scope = root["scope"]
             project_id = root["projectId"]
             for path in sorted(base.rglob("SKILL.md")):
+                if scope == "global":
+                    parent = path.parent.resolve()
+                    if any(
+                        target == parent or target in parent.parents
+                        for target in overlay_skills
+                    ):
+                        continue
                 rel = path.parent.relative_to(base).as_posix()
                 key = (project_id or "global", rel)
                 if key in seen:
@@ -551,8 +899,7 @@ class OpenCodeService:
             return self.config_dir() / "skills"
         if scope == "project":
             project = self.require_project(project_id)
-            preferred, fallback = self._project_skill_dirs(project)
-            return preferred if preferred.exists() else fallback
+            return self._store_skills(project["id"])
         raise ValueError(f"未知的 Skill 作用域：{scope}")
 
     def _skill_target(
@@ -563,6 +910,12 @@ class OpenCodeService:
         target = (base / dir_name).resolve()
         if target.parent != base:
             raise ValueError("非法的 Skill 路径")
+        if scope == "global":
+            _, overlay_skills = self._overlay_managed()
+            if target in overlay_skills:
+                raise ValueError(
+                    "该 Skill 目录当前被活动项目的项目级备份占用，请切换项目或换一个目录名。"
+                )
         return base, target
 
     def _skill_item(
@@ -578,6 +931,7 @@ class OpenCodeService:
         return None
 
     def create_skill(self, payload: dict[str, Any]) -> dict[str, Any]:
+        self.ensure_project_state()
         scope = payload["scope"]
         project_id = self._resolve_project_id(scope, payload.get("projectId"))
         dir_name = validate_dir_name(payload["dir"])
@@ -603,14 +957,25 @@ class OpenCodeService:
 
         base.mkdir(parents=True, exist_ok=True)
         target.mkdir()
+        active = scope == "global" or self.settings.active_project_id == project_id
         try:
             write_skill_markdown(target / "SKILL.md", meta, body)
-            reload_result = self.reload(project_id)
+            if scope == "project" and active:
+                reload_result = self.activate_project(project_id)
+            elif scope == "global":
+                reload_result = self.reload()
+            else:
+                reload_result = {"ok": True, "output": "项目未激活，未同步到全局"}
             item = self._skill_item(dir_name, scope, project_id)
             if item is None:
                 raise ValueError("写入后 OpenCode 没有发现该 Skill，已自动回滚")
         except Exception:
             shutil.rmtree(target, ignore_errors=True)
+            if scope == "project" and active:
+                try:
+                    self.activate_project(project_id)
+                except Exception:  # noqa: BLE001
+                    pass
             raise
 
         warnings: list[str] = []
@@ -621,9 +986,11 @@ class OpenCodeService:
             "skill": item,
             "warnings": warnings,
             "reload": reload_result,
+            "verified": active,
         }
 
     def import_skill(self, payload: dict[str, Any]) -> dict[str, Any]:
+        self.ensure_project_state()
         scope = payload["scope"]
         project_id = self._resolve_project_id(scope, payload.get("projectId"))
         url = str(payload["url"]).strip()
@@ -646,14 +1013,25 @@ class OpenCodeService:
                 write_skill_markdown(fetched.root / "SKILL.md", meta, body)
 
             base.mkdir(parents=True, exist_ok=True)
+            active = scope == "global" or self.settings.active_project_id == project_id
             try:
                 shutil.copytree(fetched.root, target, ignore=COPY_IGNORE)
-                reload_result = self.reload(project_id)
+                if scope == "project" and active:
+                    reload_result = self.activate_project(project_id)
+                elif scope == "global":
+                    reload_result = self.reload()
+                else:
+                    reload_result = {"ok": True, "output": "项目未激活，未同步到全局"}
                 item = self._skill_item(dir_name, scope, project_id)
                 if item is None:
                     raise ValueError("导入后 OpenCode 没有发现该 Skill，已自动回滚")
             except Exception:
                 shutil.rmtree(target, ignore_errors=True)
+                if scope == "project" and active:
+                    try:
+                        self.activate_project(project_id)
+                    except Exception:  # noqa: BLE001
+                        pass
                 raise
 
             warnings = list(fetched.warnings)
@@ -669,6 +1047,7 @@ class OpenCodeService:
                 "warnings": warnings,
                 "reload": reload_result,
                 "source": url,
+                "verified": active,
             }
 
     # ------------------------------------------------------------------- mcp

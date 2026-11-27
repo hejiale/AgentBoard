@@ -59,7 +59,13 @@ def test_save_agent_writes_markdown_and_marks_owned(tmp_path: Path, monkeypatch)
     )
 
     assert response.status_code == 200, response.text
-    target = settings.project_root / ".opencode" / "agents" / "bw-fe.md"
+    target = (
+        settings.home
+        / "projects"
+        / settings.active_project_id
+        / "agents"
+        / "bw-fe.md"
+    )
     assert target.exists()
     text = target.read_text(encoding="utf-8")
     assert "description:" in text
