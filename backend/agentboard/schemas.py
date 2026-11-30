@@ -6,7 +6,7 @@ import re
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 AGENT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._/-]*$")
 COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
@@ -20,6 +20,31 @@ class PermissionRule(BaseModel):
     effect: Literal["allow", "ask", "deny"] = "allow"
 
 
+class AgentSkillRef(BaseModel):
+    scope: Literal["global", "project"] = "global"
+    projectId: str | None = None
+    dir: str = Field(min_length=1, max_length=500)
+
+    @field_validator("dir")
+    @classmethod
+    def _check_dir(cls, value: str) -> str:
+        normalized = value.replace("\\", "/").strip()
+        if not normalized or normalized.startswith("/") or re.match(r"^[A-Za-z]:", normalized):
+            raise ValueError("Skill 目录必须是相对路径")
+        parts = normalized.strip("/").split("/")
+        if any(part in {"", ".", ".."} for part in parts):
+            raise ValueError("Skill 目录不合法")
+        return "/".join(parts)
+
+    @model_validator(mode="after")
+    def _check_scope(self) -> "AgentSkillRef":
+        if self.scope == "global" and self.projectId:
+            raise ValueError("全局 Skill 不能带 projectId")
+        if self.scope == "project" and not self.projectId:
+            raise ValueError("项目级 Skill 需要 projectId")
+        return self
+
+
 class AgentPayload(BaseModel):
     id: str
     scope: Literal["global", "project"] = "global"
@@ -31,6 +56,7 @@ class AgentPayload(BaseModel):
     steps: int | None = Field(default=None, ge=1, le=200)
     hidden: bool = False
     permissions: list[PermissionRule] = Field(default_factory=list)
+    skills: list[AgentSkillRef] | None = None
     body: str = Field(min_length=1)
 
     @field_validator("id")
@@ -75,6 +101,31 @@ class SkillPayload(BaseModel):
         if not SKILL_DIR_RE.match(value) or value in {".", ".."}:
             raise ValueError("目录只能包含字母、数字、点、下划线、短横线，且不能以特殊字符开头")
         return value
+
+
+class SkillUpdatePayload(BaseModel):
+    scope: Literal["global", "project"] = "global"
+    projectId: str | None = None
+    dir: str
+    name: str | None = Field(default=None, max_length=120)
+    description: str = Field(default="", max_length=1000)
+    descriptionZh: str | None = Field(default=None, max_length=1000)
+    body: str = Field(min_length=1, max_length=200_000)
+
+    @field_validator("dir")
+    @classmethod
+    def _check_dir(cls, value: str) -> str:
+        value = value.strip()
+        if not SKILL_DIR_RE.match(value) or value in {".", ".."}:
+            raise ValueError("目录只能包含字母、数字、点、下划线、短横线，且不能以特殊字符开头")
+        return value
+
+
+class SkillGeneratePayload(BaseModel):
+    name: str | None = Field(default=None, max_length=120)
+    description: str | None = Field(default=None, max_length=1000)
+    descriptionZh: str | None = Field(default=None, max_length=1000)
+    body: str | None = Field(default=None, max_length=200_000)
 
 
 class SkillImportPayload(BaseModel):

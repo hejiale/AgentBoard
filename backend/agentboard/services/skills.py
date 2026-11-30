@@ -307,11 +307,13 @@ def remote_skill(url: str, subpath: str | None = None) -> Iterator[FetchedSkill]
     if parsed.scheme not in {"http", "https"}:
         raise ValueError("只支持 http/https 远程地址")
     subpath = validate_subpath(subpath)
+    is_local = parsed.hostname in {"127.0.0.1", "localhost", "::1"}
     temp = Path(tempfile.mkdtemp(prefix="agentboard-skill-"))
     try:
         with httpx.Client(
             timeout=httpx.Timeout(30.0, connect=15.0),
             follow_redirects=True,
+            trust_env=not is_local,
             headers={"User-Agent": USER_AGENT},
         ) as client:
             github = _github_parts(url)

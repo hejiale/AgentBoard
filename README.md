@@ -24,14 +24,15 @@ pnpm --dir frontend install
 .\scripts\build.ps1
 ```
 
-数据目录：`%LOCALAPPDATA%\AgentBoard`（可用 `AGENTBOARD_HOME` 覆盖），日志在 `logs\agentboard.log`。
+数据目录：`D:\AgentBoardData`（`scripts/client.ps1` / `dev.ps1` 默认；可用 `AGENTBOARD_HOME` 覆盖），日志在 `logs\agentboard.log`。下文旧示例中的 `%LOCALAPPDATA%\AgentBoard` 均对应当前这个数据目录。
 
 v0.1 已实现：
 
 - **概览**：OpenCode 版本、配置目录、当前项目 / 项目数量、Agents / Skills / 备份数量、Doctor 体检；
 - **项目目录**：维护多个本地项目，支持系统文件夹选择、编辑、移除、切换当前项目；切换后自动 `opencode reload`。旧版单一 `projectRoot` 会自动迁移为项目列表；
-- **Agents**：读取全局与 AgentBoard 项目级备份，按作用域 / 项目筛选；创建时可选全局或某个项目；项目级内容在切换当前项目时同步到全局；
-- **Skills**：读取全局与 AgentBoard 项目级备份；支持本地新建、远程导入（GitHub 目录 / 文件、原始 `SKILL.md`、zip / tar.gz）、中文描述（`description_zh`）、全局 / 项目级作用域；切换项目时同步当前项目副本到全局；
+- **同步**：扫描所有登记项目里的 `.opencode/agents`、`skills/`、`.opencode/skills/`，备份后复制到 AgentBoard 对应项目备份；项目目录原文件保留；当前项目自动重新同步全局并 reload；
+- **Agents**：读取全局与 AgentBoard 项目级备份，按作用域 / 项目筛选；创建时可选全局或某个项目；可关联全局 / 所选项目的 Skills，保存时写入 skill 权限和 system prompt 中的可用 Skills 区块；项目级内容在切换当前项目时同步到全局；
+- **Skills**：读取全局与 AgentBoard 项目级备份；支持本地新建、AI 生成 / 优化 `SKILL.md` 正文、编辑、删除、远程导入（GitHub 目录 / 文件、原始 `SKILL.md`、zip / tar.gz）、中文描述（`description_zh`）、全局 / 项目级作用域；切换项目时同步当前项目副本到全局；
 - **安全写入**：写入前快照到 `%LOCALAPPDATA%\AgentBoard\backups`，写入后以目标项目为 cwd 执行 `opencode reload` + `opencode debug agents` 校验，失败自动回滚；Skill 写入带重试与回滚；
 - **历史**：文件级备份列表与一键回滚；
 - **Browser Lab**：固定使用 Microsoft Edge（独立 profile + CDP），采集 console / pageerror / 4xx / 失败请求 / 整页截图；
@@ -128,7 +129,7 @@ AgentBoard 维护一个**项目目录列表**：每个登记项目都有独立�
 
 > `D:\bw-web` 是另一份旧副本（React 18 / Vite 6），不要误加入项目列表。
 
-**升级迁移**：启动时会扫描每个项目的 `.opencode/agents`、`skills/`、`.opencode/skills/`，把内容复制到 AgentBoard 的 `projects/<id>/`，同时在 `%LOCALAPPDATA%\AgentBoard\migrations/<timestamp>/` 留一份迁移快照，然后从项目目录移除。这样项目目录不再包含 AgentBoard 管理的项目级内容，但备份不会随项目丢失。
+**升级迁移**：启动时会扫描每个项目的 `.opencode/agents`、`skills/`、`.opencode/skills/`，把内容复制到 AgentBoard 的 `projects/<id>/`，同时在 `%LOCALAPPDATA%\AgentBoard\migrations/<timestamp>/` 留一份迁移快照；项目目录里的原文件保留，方便继续在项目内维护。
 
 ### 2.2 OpenCode V2 扩展点
 
@@ -304,6 +305,7 @@ packs/bw-web/
 
 - 表单化编辑：名称、描述、模式（primary / subagent / all）、模型、权限、步数、颜色；
 - 作用域：全局 / 项目级；项目级从已登记项目中选择目标目录，编辑时锁定项目，避免静默搬移；
+- 关联 Skills：全局 Agent 只能关联全局 Skill；项目级 Agent 可关联全局 + 本项目的 Skill，保存时合并 `skill` 权限并在 system prompt 末尾维护「可用 Skills」区块；
 - 列表支持按全部 / 全局 / 项目级筛选，并优先展示当前项目的项目级 Agent；
 - 模型选择来自「模型配置」，并实时校验该模型在 OpenCode 是否可用（后续）；
 - Markdown 实时预览；
@@ -384,8 +386,9 @@ packs/bw-web/
 |---|---|---|
 | 概览 | 已实现 | OpenCode 状态、当前项目、Agents / Skills / 备份数量、Doctor 摘要、快捷入口 |
 | 项目 | 已实现 | 多项目目录增删改、系统文件夹选择、当前项目、切换后自动 reload |
+| 同步 | 已实现 | 扫描所有项目目录，把项目内 Agent / Skill 备份后同步到对应 AgentBoard 项目备份 |
 | Agents | 已实现 | 全局 / 项目级列表与筛选、创建 / 编辑 / 删除、权限编辑、模型校验 |
-| Skills | 已实现 | 全局 / 项目级列表、本地新建、远程导入、中文描述、路径与来源 |
+| Skills | 已实现 | 全局 / 项目级列表、本地新建、AI 生成正文、编辑、删除、远程导入、中文描述、路径与来源 |
 | 调试台 | 已实现 | Edge + CDP、console / network / 截图 |
 | 历史 | 已实现 | 备份列表、一键回滚 |
 | 环境体检 | 已实现 | OpenCode、配置目录、项目目录、Node / pnpm、Playwright |
@@ -694,6 +697,8 @@ opencode reload + 列表校验，失败删除新目录
 - 未记录上游 commit / hash，后续版本检测待实现；
 - 市场搜索、批量导入、许可证确认 UI 仍待实现；
 - 第三方 Skill 的 `autoinvoke` 与 `skill` 权限建议仍待实现。
+
+> 本地新建支持「AI 生成 / 优化正文」：调用 `opencode run`，使用 OpenCode 当前的默认模型生成 Markdown 正文。
 
 ### 7.5 安全与信任
 
@@ -1223,7 +1228,7 @@ AgentBoard/
 ├─ frontend/                    # React 19 + Vite 8 + antd 6 + Tailwind 3
 │  ├─ src/
 │  │  ├─ components/            # Shell / AgentDrawer / SkillDrawer / SettingsDrawer / PageHeader / StatCard
-│  │  ├─ pages/                 # Overview / Projects / Agents / Skills / BrowserLab / Doctor / History
+│  │  ├─ pages/                 # Overview / Projects / Sync / Agents / Skills / BrowserLab / Doctor / History
 │  │  ├─ routes.ts              # 路由 key
 │  │  ├─ api.ts                 # 本地 API + token
 │  │  ├─ types.ts               # 与后端对齐的类型
@@ -1256,13 +1261,14 @@ AgentBoard/
 
 后续阶段会在 `backend/agentboard/services/` 下继续增加 `mcp/`、`knowledge/`、`runtime/`、`checks/`、`impact/`，并在根目录增加 `packs/` 与 `packaging/`。
 
-数据目录（`%LOCALAPPDATA%\AgentBoard`）：
+数据目录（当前默认 `D:\AgentBoardData`，可用 `AGENTBOARD_HOME` 覆盖）：
 
 ```text
 projects/<projectId>/agents/      # 项目级 Agent 主副本
 projects/<projectId>/skills/      # 项目级 Skill 主副本
 project-overlay.json              # 当前项目复制到全局的清单
 overlay-backups/                  # 被项目级同名文件覆盖的全局文件
+skill-backups/                    # 删除全局 / 项目级 Skill 前的目录备份
 migrations/                       # 旧项目内 Agent / Skill 的迁移快照
 backups/                          # Agent / Skill 写入前的备份与回滚点
 logs/agentboard.log
@@ -1301,7 +1307,7 @@ Python 依赖统一用 `uv` 管理，锁 `uv.lock`。
 | 项目级全局切换被外部会话看到 | 明确说明这是 AgentBoard 的“当前项目”语义；切换只由 AgentBoard 触发；同名全局文件备份并在切走时恢复 |
 | 切换项目中断 / 全局副本残留 | overlay manifest + 启动时 reconcile；切换前保留替换备份；失败回滚上一个项目 |
 | 项目目录删除导致配置丢失 | 项目级 Agent / Skill 以 AgentBoard `projects/<id>/` 为主副本；项目目录只作为路径 / cwd |
-| 旧项目内配置迁移 | 迁移前写入 `%LOCALAPPDATA%\AgentBoard\migrations/<timestamp>/`；迁移后从项目目录移除 |
+| 旧项目内配置同步 | 同步前写入 `%LOCALAPPDATA%\AgentBoard\migrations/<timestamp>/`；项目目录原文件保留 |
 | 生成的 MCP 不安全 | 规格先行；代码预览；静态检查；沙箱测试；默认只读；不自动启用 |
 | dev server 进程残留 / 端口冲突 | 端口映射 + 就绪检测；Windows 杀进程树；启动前检查端口；禁止任意 shell |
 | 浏览器登录态 / 云效 profile 不稳定 | 独立 Chrome profile；启动前健康检查；登录失效时明确提示，不盲目重试 |

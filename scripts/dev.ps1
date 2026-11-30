@@ -5,6 +5,11 @@ $backendDir = Join-Path $root "backend"
 $frontendDir = Join-Path $root "frontend"
 $python = Join-Path $backendDir ".venv\Scripts\python.exe"
 
+# AgentBoard 数据目录：默认放 D 盘，可用 AGENTBOARD_HOME 覆盖
+if (-not $env:AGENTBOARD_HOME) {
+  $env:AGENTBOARD_HOME = "D:\AgentBoardData"
+}
+
 if (-not (Test-Path $python)) {
   Write-Host "==> 安装后端依赖 (uv sync --all-extras)"
   uv sync --project $backendDir --all-extras
@@ -39,7 +44,7 @@ try {
       Start-Sleep -Milliseconds 500
     }
   }
-  if (-not $ready) { throw "后端 20 秒内没有就绪，查看 %LOCALAPPDATA%\AgentBoard\logs\agentboard.log" }
+  if (-not $ready) { throw "后端 20 秒内没有就绪，查看 $env:AGENTBOARD_HOME\logs\agentboard.log" }
 
   if ($browser) {
     $opener = Start-Job -ScriptBlock {

@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import { App as AntApp, Button, Empty, Input, Segmented, Select, Table, Tag } from 'antd';
+import { App as AntApp, Button, Empty, Input, Segmented, Select, Space, Table, Tag, Tooltip } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
   CloudDownloadOutlined,
+  DeleteOutlined,
+  EditOutlined,
   PlusOutlined,
   ReloadOutlined,
   SearchOutlined,
@@ -12,6 +14,7 @@ import type { SessionBootstrap } from '../api';
 import type { Scope, SkillItem, SkillSaveResult } from '../types';
 import PageHeader from '../components/PageHeader';
 import SkillDrawer from '../components/SkillDrawer';
+import SkillEditDrawer from '../components/SkillEditDrawer';
 import { scopeLabel, shortPath } from '../utils';
 
 interface Props {
@@ -21,13 +24,15 @@ interface Props {
 type DrawerState = { open: false } | { open: true; tab: 'create' | 'import' };
 
 export default function Skills({ session }: Props) {
-  const { message } = AntApp.useApp();
+  const { message, modal } = AntApp.useApp();
   const [skills, setSkills] = useState<SkillItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [scope, setScope] = useState<'all' | Scope>('all');
   const [projectFilter, setProjectFilter] = useState<string>('all');
   const [query, setQuery] = useState('');
   const [drawer, setDrawer] = useState<DrawerState>({ open: false });
+  const [deleting, setDeleting] = useState<string | null>(null);
+  const [editingSkill, setEditingSkill] = useState<SkillItem | null>(null);
 
   const projects = session.projects ?? [];
   const activeProjectId = session.activeProjectId;
@@ -92,6 +97,49 @@ export default function Skills({ session }: Props) {
     load();
   };
 
+  const remove = (skill: SkillItem) => {
+    const key = `${skill.scope}:${skill.projectId}:${skill.dir}`;
+    const isProject = skill.scope === 'project';
+    modal.confirm({
+      title: `删除${isProject ? '项目级' : '全局'} Skill：${skill.dir}？`,
+      content: (
+        <div className="text-[13px] leading-6">
+          会先保存一份删除备份。
+          {isProject
+            ? ' 如果该项目是当前项目，还会同步移除全局副本并执行 opencode reload。'
+            : ' 从 OpenCode 全局 skills 目录删除后执行 opencode reload。'}
+          <div className="ab-code mt-2 break-all text-[11px] text-muted">{skill.path}</div>
+        </div>
+      ),
+      okText: '删除',
+      okButtonProps: { danger: true },
+      cancelText: '取消',
+      onOk: async () => {
+        setDeleting(key);
+        try {
+          const params = new URLSearchParams({ scope: skill.scope, dir: skill.dir });
+          if (skill.projectId) params.set('projectId', skill.projectId);
+          const result = await api<{
+            backup: string;
+            reload?: { ok: boolean; output: string };
+          }>(`/skills?${params.toString()}`, { method: 'DELETE' });
+          if (result.reload?.ok) {
+            message.success(`已删除，备份在 ${result.backup}`);
+          } else {
+            message.warning(
+              `已删除，但 opencode reload 未成功：${result.reload?.output ?? '未知原因'}`,
+            );
+          }
+          load();
+        } catch (err) {
+          message.error((err as Error).message);
+        } finally {
+          setDeleting(null);
+        }
+      },
+    });
+  };
+
   const columns: ColumnsType<SkillItem> = [
     {
       title: 'Skill',
@@ -111,7 +159,7 @@ export default function Skills({ session }: Props) {
     {
       title: '描述',
       dataIndex: 'description',
-      width: 460,
+      width: 440,
       render: (_value, record) => {
         const text = record.descriptionZh || record.description;
         return (
@@ -127,7 +175,7 @@ export default function Skills({ session }: Props) {
     {
       title: '来源',
       dataIndex: 'scope',
-      width: 200,
+      width: 190,
       render: (_value, record) => (
         <div className="flex items-center gap-2">
           <Tag
@@ -143,16 +191,51 @@ export default function Skills({ session }: Props) {
               {record.active ? ' · 当前' : ''}
             </span>
           )}
+          {record.scope === 'global' && record.origin === 'agents' && (
+            <span className="text-[11px] text-muted" title="~/.agents/skills">
+              Agent Skills
+            </span>
+          )}
         </div>
       ),
     },
     {
       title: '路径',
       dataIndex: 'path',
+      width: 400,
       render: (value: string) => (
         <span className="ab-code break-all text-[11px] text-muted" title={value}>
           {shortPath(value, 2)}
         </span>
+      ),
+    },
+    {
+      title: '',
+      key: 'actions',
+      width: 110,
+      align: 'right',
+      fixed: 'right',
+      render: (_value, record) => (
+        <Space size={0}>
+          <Tooltip title="编辑 Skill">
+            <Button
+              type="text"
+              size="small"
+              icon={<EditOutlined />}
+              onClick={() => setEditingSkill(record)}
+            />
+          </Tooltip>
+          <Tooltip title="删除 Skill">
+            <Button
+              type="text"
+              size="small"
+              danger
+              icon={<DeleteOutlined />}
+              loading={deleting === `${record.scope}:${record.projectId}:${record.dir}`}
+              onClick={() => remove(record)}
+            />
+          </Tooltip>
+        </Space>
       ),
     },
   ];
@@ -234,9 +317,10 @@ export default function Skills({ session }: Props) {
           dataSource={filtered}
           columns={columns}
           loading={loading}
-          scroll={{ x: 1000 }}
+          scroll={{ x: 1400 }}
           pagination={{ pageSize: 20, hideOnSinglePage: true, showSizeChanger: false }}
           size="middle"
+          className="ab-skills-table"
           locale={{
             emptyText: (
               <Empty
@@ -263,6 +347,16 @@ export default function Skills({ session }: Props) {
         activeProjectId={activeProjectId}
         onClose={() => setDrawer({ open: false })}
         onSaved={onSaved}
+      />
+
+      <SkillEditDrawer
+        open={Boolean(editingSkill)}
+        skill={editingSkill}
+        onClose={() => setEditingSkill(null)}
+        onSaved={() => {
+          setEditingSkill(null);
+          load();
+        }}
       />
     </div>
   );

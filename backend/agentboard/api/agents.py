@@ -54,6 +54,21 @@ def create_agent(
     return opencode.save_agent(payload.model_dump())
 
 
+@router.get("/skills")
+def agent_skills(
+    scope: str = Query(default="global"),
+    projectId: str | None = Query(default=None),
+    opencode: OpenCodeService = Depends(get_opencode),
+) -> dict[str, Any]:
+    items = opencode.agent_skill_options(scope, projectId)
+    return {
+        "skills": items,
+        "count": len(items),
+        "scope": scope,
+        "projectId": projectId,
+    }
+
+
 @router.get("/{agent_id:path}")
 def get_agent(
     agent_id: str,

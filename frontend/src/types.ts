@@ -35,9 +35,26 @@ export interface AgentSummary {
   color: string | null;
   hidden: boolean;
   bodyLength: number;
+  skillCount: number;
   updatedAt: string;
   owned: boolean;
   validFrontmatter: boolean;
+}
+
+export interface AgentSkillRef {
+  scope: Scope;
+  projectId: string | null;
+  dir: string;
+}
+
+export interface AgentSkillOption extends AgentSkillRef {
+  runtimeId: string;
+  projectName: string | null;
+  name: string;
+  description: string;
+  descriptionZh?: string | null;
+  active: boolean;
+  path: string;
 }
 
 export interface PermissionRule {
@@ -59,6 +76,8 @@ export interface AgentDetail {
   steps: number | null;
   hidden: boolean;
   permissions: PermissionRule[];
+  skills: AgentSkillOption[];
+  missingSkills: AgentSkillRef[];
   body: string;
   owned: boolean;
 }
@@ -74,6 +93,7 @@ export interface AgentPayload {
   steps: number | null;
   hidden: boolean;
   permissions: PermissionRule[];
+  skills?: AgentSkillRef[] | null;
   body: string;
 }
 
@@ -103,9 +123,11 @@ export interface DoctorResult {
 export interface SkillItem {
   id: string;
   dir: string;
+  runtimeId: string;
   scope: Scope;
   projectId: string | null;
   projectName: string | null;
+  origin?: 'opencode' | 'agents' | 'project';
   active: boolean;
   path: string;
   description: string;
@@ -119,6 +141,18 @@ export interface SkillSaveResult {
   reload: { ok: boolean; output: string };
   source?: string;
   verified?: boolean;
+  backupId?: string;
+}
+
+export interface SkillDetail {
+  id: string;
+  dir: string;
+  scope: Scope;
+  projectId: string | null;
+  path: string;
+  description: string;
+  descriptionZh?: string | null;
+  body: string;
 }
 
 export interface BackupFile {

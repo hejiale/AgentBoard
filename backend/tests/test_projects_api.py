@@ -100,6 +100,48 @@ def test_pick_folder_route_is_not_shadowed(tmp_path: Path, monkeypatch):
     assert response.json()["path"] == str(tmp_path.resolve())
 
 
+def test_sync_all_projects_moves_project_files_to_store(tmp_path: Path):
+    client, settings, projects = _client(tmp_path, project_count=1)
+    project = Path(projects[0]["path"])
+    (project / ".opencode" / "agents").mkdir(parents=True, exist_ok=True)
+    (project / "skills").mkdir(parents=True, exist_ok=True)
+    agent = project / ".opencode" / "agents" / "sync-agent.md"
+    agent.write_text(
+        "---\ndescription: sync agent\nmode: primary\n---\n\n同步测试\n", encoding="utf-8"
+    )
+    skill = project / "skills" / "sync-skill" / "SKILL.md"
+    skill.parent.mkdir(parents=True, exist_ok=True)
+    skill.write_text(
+        "---\nname: sync-skill\ndescription: sync skill\n---\n\n同步测试\n",
+        encoding="utf-8",
+    )
+
+    response = client.post("/api/projects/sync")
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["agents"] == 1
+    assert data["skills"] == 1
+    assert data["projects"][0]["ok"] is True
+    assert agent.exists()
+    assert skill.exists()
+
+    project_id = projects[0]["id"]
+    store_agent = settings.home / "projects" / project_id / "agents" / "sync-agent.md"
+    store_skill = (
+        settings.home / "projects" / project_id / "skills" / "sync-skill" / "SKILL.md"
+    )
+    assert store_agent.exists()
+    assert store_skill.exists()
+    assert Path(data["backupDir"]).is_dir()
+    assert (Path(data["backupDir"]) / project_id / "agents" / "sync-agent.md").exists()
+
+    # Active project overlay is refreshed after sync.
+    assert (settings.home / "opencode" / "agents" / "sync-agent.md").exists()
+    assert (
+        settings.home / "opencode" / "skills" / "sync-skill" / "SKILL.md"
+    ).exists()
+
+
 def test_same_agent_id_is_scoped_per_project(tmp_path: Path):
     client, _, projects = _client(tmp_path)
     first, second = projects

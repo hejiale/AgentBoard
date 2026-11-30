@@ -1,3 +1,5 @@
+import json
+import subprocess
 from contextlib import contextmanager
 import time
 from pathlib import Path
@@ -53,7 +55,11 @@ def test_create_global_skill_and_read_description_zh(tmp_path: Path):
     assert "description_zh: 演示用的 Skill。" in text
     assert "按步骤执行演示流程。" in text
 
-    listed = client.get("/api/skills").json()["skills"]
+    listed = [
+        item
+        for item in client.get("/api/skills").json()["skills"]
+        if item.get("origin") != "agents"
+    ]
     assert len(listed) == 1
     assert listed[0]["descriptionZh"] == "演示用的 Skill。"
 
@@ -107,6 +113,159 @@ def test_create_rejects_existing_skill(tmp_path: Path):
     duplicate = client.post("/api/skills", json=payload)
     assert duplicate.status_code == 400
     assert "已存在" in duplicate.json()["detail"]
+
+
+def test_delete_project_and_global_skill(tmp_path: Path):
+    app, settings, _ = _app(tmp_path)
+    client = TestClient(app, headers={"x-agentboard-token": settings.token})
+    project_id = settings.active_project_id
+    payload = {
+        "dir": "to-delete",
+        "descriptionZh": "删除测试",
+        "body": "删除测试正文",
+        "scope": "project",
+        "projectId": project_id,
+    }
+    created = client.post("/api/skills", json=payload)
+    assert created.status_code == 200, created.text
+
+    store_dir = settings.home / "projects" / project_id / "skills" / "to-delete"
+    global_dir = settings.home / "opencode" / "skills" / "to-delete"
+    assert store_dir.exists()
+    assert global_dir.exists()
+
+    deleted = client.delete(
+        "/api/skills",
+        params={"scope": "project", "projectId": project_id, "dir": "to-delete"},
+    )
+    assert deleted.status_code == 200, deleted.text
+    result = deleted.json()
+    assert result["stillExists"] is False
+    assert not store_dir.exists()
+    assert not global_dir.exists()
+    assert Path(result["backup"]).is_dir()
+    assert (Path(result["backup"]) / "SKILL.md").exists()
+
+    created_global = client.post(
+        "/api/skills",
+        json={
+            "dir": "global-skill",
+            "descriptionZh": "全局技能",
+            "body": "全局正文",
+            "scope": "global",
+        },
+    )
+    assert created_global.status_code == 200
+    removed_global = client.delete(
+        "/api/skills", params={"scope": "global", "dir": "global-skill"}
+    )
+    assert removed_global.status_code == 200, removed_global.text
+    assert not (settings.home / "opencode" / "skills" / "global-skill").exists()
+    assert Path(removed_global.json()["backup"]).is_dir()
+
+
+def test_edit_skill_global_and_project(tmp_path: Path):
+    app, settings, _ = _app(tmp_path)
+    client = TestClient(app, headers={"x-agentboard-token": settings.token})
+    project_id = settings.active_project_id
+    created = client.post(
+        "/api/skills",
+        json={
+            "dir": "editable",
+            "descriptionZh": "初始描述",
+            "body": "初始正文",
+            "scope": "project",
+            "projectId": project_id,
+        },
+    )
+    assert created.status_code == 200, created.text
+
+    detail = client.get(
+        "/api/skills/detail",
+        params={"scope": "project", "projectId": project_id, "dir": "editable"},
+    )
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["body"] == "初始正文"
+
+    updated = client.put(
+        "/api/skills",
+        json={
+            "scope": "project",
+            "projectId": project_id,
+            "dir": "editable",
+            "name": "Editable",
+            "descriptionZh": "修改后的描述",
+            "body": "修改后的正文",
+        },
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["skill"]["descriptionZh"] == "修改后的描述"
+    store_file = (
+        settings.home / "projects" / project_id / "skills" / "editable" / "SKILL.md"
+    )
+    assert "修改后的正文" in store_file.read_text(encoding="utf-8")
+    global_file = settings.home / "opencode" / "skills" / "editable" / "SKILL.md"
+    assert "修改后的正文" in global_file.read_text(encoding="utf-8")
+    assert updated.json()["backupId"]
+
+    global_created = client.post(
+        "/api/skills",
+        json={
+            "dir": "global-edit",
+            "descriptionZh": "全局初始",
+            "body": "全局初始正文",
+            "scope": "global",
+        },
+    )
+    assert global_created.status_code == 200
+    global_updated = client.put(
+        "/api/skills",
+        json={
+            "scope": "global",
+            "dir": "global-edit",
+            "descriptionZh": "全局修改后",
+            "body": "全局修改后正文",
+        },
+    )
+    assert global_updated.status_code == 200, global_updated.text
+    assert "全局修改后正文" in (
+        settings.home / "opencode" / "skills" / "global-edit" / "SKILL.md"
+    ).read_text(encoding="utf-8")
+
+
+def test_generate_skill_markdown_uses_opencode_run(tmp_path: Path, monkeypatch):
+    app, settings, _ = _app(tmp_path)
+    client = TestClient(app, headers={"x-agentboard-token": settings.token})
+    output = "\n".join(
+        [
+            json.dumps({"type": "step_start", "part": {}}),
+            json.dumps(
+                {
+                    "type": "text",
+                    "part": {"text": "## When to use\n\n生成测试\n\n## Steps\n\n1. 执行"},
+                }
+            ),
+        ]
+    )
+
+    def fake_run(*args, **kwargs):
+        return subprocess.CompletedProcess(args=[], returncode=0, stdout=output, stderr="")
+
+    monkeypatch.setattr("agentboard.services.opencode.run_cli", fake_run)
+    response = client.post(
+        "/api/skills/generate",
+        json={
+            "name": "demo",
+            "descriptionZh": "用于测试生成",
+            "body": "",
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["markdown"].startswith("## When to use")
+    assert "1. 执行" in response.json()["markdown"]
+
+    missing = client.post("/api/skills/generate", json={"body": ""})
+    assert missing.status_code == 400
 
 
 def test_import_skill_copies_directory_and_sets_description_zh(tmp_path: Path, monkeypatch):

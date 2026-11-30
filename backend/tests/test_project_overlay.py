@@ -68,8 +68,8 @@ def test_legacy_project_files_are_migrated_into_store(tmp_path: Path):
     )
     assert store_agent.exists()
     assert store_skill.exists()
-    assert not legacy_agent.exists()
-    assert not legacy_skill.exists()
+    assert legacy_agent.exists()
+    assert legacy_skill.exists()
     assert list((settings.home / "migrations").rglob("legacy-agent.md"))
 
     agents = client.get("/api/agents?scope=project").json()["agents"]
@@ -88,7 +88,7 @@ def test_legacy_project_files_are_migrated_into_store(tmp_path: Path):
     global_agents = client.get("/api/agents?scope=global").json()["agents"]
     assert global_agents == []
     global_skills = client.get("/api/skills").json()["skills"]
-    assert all(item["scope"] == "project" for item in global_skills)
+    assert [item for item in global_skills if item.get("origin") == "opencode"] == []
 
 
 def test_switching_projects_swaps_overlay_and_restores_global_collision(tmp_path: Path):

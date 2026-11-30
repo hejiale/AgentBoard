@@ -116,6 +116,17 @@ def pick_project_folder() -> dict[str, str]:
     return {"path": str(resolved)}
 
 
+@router.post("/sync")
+def sync_projects(
+    settings: Settings = Depends(get_settings),
+    opencode: OpenCodeService = Depends(get_opencode),
+) -> dict[str, Any]:
+    result = opencode.sync_all_projects()
+    state = _state(settings)
+    state.update(result)
+    return state
+
+
 @router.put("/{project_id}")
 def update_project(
     project_id: str,

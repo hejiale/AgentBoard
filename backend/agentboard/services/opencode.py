@@ -13,6 +13,13 @@ from pathlib import Path
 from typing import Any
 
 from agentboard.config import Settings
+from agentboard.services.agent_skills import (
+    append_skills_block,
+    merge_skill_permissions,
+    parse_skills_block,
+    runtime_skill_id,
+    skill_permission_effect,
+)
 from agentboard.services.backup import BackupStore
 from agentboard.services.frontmatter import agent_meta, dump_agent_markdown, split_frontmatter
 from agentboard.services.skills import (
@@ -188,6 +195,19 @@ class OpenCodeService:
         elif path.exists():
             path.unlink()
 
+    @staticmethod
+    def _remove_tree(path: Path) -> None:
+        for attempt in range(6):
+            try:
+                shutil.rmtree(path)
+                return
+            except FileNotFoundError:
+                return
+            except PermissionError:
+                if attempt == 5:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
+
     def _backup_overlay_target(self, target: Path, kind: str, rel: Path) -> str:
         root = (
             self.settings.home
@@ -241,8 +261,8 @@ class OpenCodeService:
         data["activeProjectId"] = ""
         self._write_overlay(data)
 
-    def _apply_overlay(self, project_id: str) -> None:
-        self._remove_overlay(adopt=True)
+    def _apply_overlay(self, project_id: str, adopt_old: bool = True) -> None:
+        self._remove_overlay(adopt=adopt_old)
         global_agents = self.config_dir() / "agents"
         global_skills = self.config_dir() / "skills"
         items: list[dict[str, Any]] = []
@@ -335,10 +355,13 @@ class OpenCodeService:
         except Exception as exc:  # noqa: BLE001
             log.warning("project overlay reconcile failed: %s", exc)
 
-    def _migrate_legacy_project(self, project: dict[str, Any], backup_root: Path) -> None:
+    def _migrate_legacy_project(
+        self, project: dict[str, Any], backup_root: Path
+    ) -> dict[str, int]:
         base = Path(project["path"])
+        counts = {"agents": 0, "skills": 0}
         if not base.is_dir():
-            return
+            return counts
         store_agents = self._store_agents(project["id"])
         store_skills = self._store_skills(project["id"])
         agent_root = base / ".opencode" / "agents"
@@ -351,8 +374,8 @@ class OpenCodeService:
                 destination = store_agents / rel
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, destination)
-                source.unlink()
-                log.info("migrated project agent %s:%s", project["id"], rel.as_posix())
+                counts["agents"] += 1
+                log.info("synced project agent %s:%s", project["id"], rel.as_posix())
 
         for skills_root in (base / "skills", base / ".opencode" / "skills"):
             if not skills_root.is_dir():
@@ -368,8 +391,9 @@ class OpenCodeService:
                 destination = store_skills / rel
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copytree(source_dir, destination, dirs_exist_ok=True)
-                shutil.rmtree(source_dir)
-                log.info("migrated project skill %s:%s", project["id"], rel.as_posix())
+                counts["skills"] += 1
+                log.info("synced project skill %s:%s", project["id"], rel.as_posix())
+        return counts
 
     def ensure_project_state(self) -> None:
         signature = tuple(
@@ -393,16 +417,16 @@ class OpenCodeService:
                 log.warning("migrate project %s failed: %s", project["id"], exc)
         self._reconcile_overlay()
 
-    def activate_project(self, project_id: str) -> dict[str, Any]:
+    def activate_project(self, project_id: str, adopt: bool = True) -> dict[str, Any]:
         project = self.require_project(project_id)
         self.ensure_project_state()
         previous = self.settings.active_project_id
         if previous == project_id:
-            self._apply_overlay(project_id)
+            self._apply_overlay(project_id, adopt)
             return self.reload(project_id)
         self.settings.set_active_project(project_id)
         try:
-            self._apply_overlay(project_id)
+            self._apply_overlay(project_id, adopt)
             result = self.reload(project_id)
         except Exception:
             try:
@@ -430,6 +454,55 @@ class OpenCodeService:
                     self.reload(remaining)
                 except Exception as exc:  # noqa: BLE001
                     log.warning("overlay after project removal failed: %s", exc)
+
+    def sync_all_projects(self) -> dict[str, Any]:
+        backup_root = (
+            self.settings.home / "migrations" / f"{datetime.now():%Y%m%d-%H%M%S-%f}"
+        )
+        results: list[dict[str, Any]] = []
+        changed_projects: set[str] = set()
+        for project in self.settings.projects:
+            entry: dict[str, Any] = {
+                "id": project["id"],
+                "name": project["name"],
+                "path": project["path"],
+                "agents": 0,
+                "skills": 0,
+                "ok": True,
+            }
+            try:
+                counts = self._migrate_legacy_project(
+                    project, backup_root / project["id"]
+                )
+                entry.update(counts)
+                if counts["agents"] or counts["skills"]:
+                    changed_projects.add(project["id"])
+            except Exception as exc:  # noqa: BLE001
+                entry["ok"] = False
+                entry["error"] = str(exc)
+            results.append(entry)
+
+        active = self.settings.active_project_id
+        reload_result = None
+        if active:
+            try:
+                if active in changed_projects or not self._overlay_consistent(active):
+                    self._apply_overlay(active, adopt_old=False)
+                    reload_result = self.reload(active)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("overlay after sync failed: %s", exc)
+                reload_result = {"ok": False, "output": str(exc)}
+        self._project_state_ready = False
+
+        return {
+            "ok": all(item["ok"] for item in results),
+            "backupDir": str(backup_root),
+            "projects": results,
+            "agents": sum(item["agents"] for item in results),
+            "skills": sum(item["skills"] for item in results),
+            "activeProjectId": active,
+            "reload": reload_result,
+        }
 
     def project_dir(self, project_id: str | None = None) -> Path:
         project = self.settings.project_by_id(project_id)
@@ -497,6 +570,123 @@ class OpenCodeService:
         project = self.require_project(project_id)
         return project["id"]
 
+    def agent_skill_options(
+        self, scope: str, project_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Return skills an agent in this scope may link.
+
+        A project agent can use global skills and skills owned by its own
+        project.  When the project overrides a global skill with the same
+        runtime ID, the project copy is the only visible option.
+        """
+
+        if scope == "project":
+            project_id = self._resolve_project_id(scope, project_id)
+        elif scope == "global":
+            project_id = None
+        else:
+            raise ValueError(f"未知的 Agent 作用域：{scope}")
+
+        options: list[dict[str, Any]] = []
+        for item in self.list_skills():
+            if item["scope"] == "global":
+                pass
+            elif (
+                scope == "project"
+                and item["scope"] == "project"
+                and item.get("projectId") == project_id
+            ):
+                pass
+            else:
+                continue
+            runtime_id = item.get("runtimeId") or runtime_skill_id(item["dir"])
+            options.append(
+                {
+                    "scope": item["scope"],
+                    "projectId": item.get("projectId"),
+                    "projectName": item.get("projectName"),
+                    "dir": item["dir"],
+                    "runtimeId": runtime_id,
+                    "name": item["id"],
+                    "description": item.get("description") or "",
+                    "descriptionZh": item.get("descriptionZh") or "",
+                    "active": bool(item.get("active")),
+                    "path": item["path"],
+                }
+            )
+
+        # Project skills take precedence over a same-ID global skill.
+        options.sort(
+            key=lambda item: (
+                0 if item["scope"] == "project" else 1,
+                item["runtimeId"].lower(),
+                item["dir"].lower(),
+            )
+        )
+        result: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for item in options:
+            if item["runtimeId"] in seen:
+                continue
+            seen.add(item["runtimeId"])
+            result.append(item)
+        return result
+
+    def resolve_agent_skills(
+        self,
+        scope: str,
+        project_id: str | None,
+        refs: list[dict[str, Any]] | None,
+        *,
+        strict: bool = True,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Resolve stored refs to live skills and report missing ones."""
+
+        options = self.agent_skill_options(scope, project_id)
+        by_key = {
+            (item["scope"], item.get("projectId"), item["dir"]): item for item in options
+        }
+        by_runtime = {item["runtimeId"]: item for item in options}
+        resolved: list[dict[str, Any]] = []
+        missing: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for raw in refs or []:
+            ref_scope = str(raw.get("scope") or "global")
+            ref_project = raw.get("projectId")
+            ref_dir = str(raw.get("dir") or "")
+            option = by_key.get((ref_scope, ref_project, ref_dir))
+            if option is None and ref_scope == "global":
+                # A project skill with the same runtime ID shadows the global
+                # copy, so canonicalise the stored global ref to that skill.
+                option = by_runtime.get(runtime_skill_id(ref_dir))
+            if option is None:
+                missing.append(
+                    {"scope": ref_scope, "projectId": ref_project, "dir": ref_dir}
+                )
+                continue
+            if option["runtimeId"] in seen:
+                continue
+            seen.add(option["runtimeId"])
+            resolved.append(option)
+
+        if missing and strict:
+            labels = ", ".join(
+                f"{item['scope']}:{item['dir']}" for item in missing
+            )
+            raise ValueError(f"Skill 不存在或不在当前作用域：{labels}")
+        return resolved, missing
+
+    def _agent_skill_state(self, path: Path) -> list[dict[str, Any]]:
+        if not path.is_file():
+            return []
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return []
+        _, body, _ = split_frontmatter(text)
+        items, _ = parse_skills_block(body)
+        return items
+
     def _is_owned(
         self,
         owned: dict[str, list[str]],
@@ -545,6 +735,7 @@ class OpenCodeService:
                 agent_id = path.relative_to(base).as_posix()[:-3]
                 stat = path.stat()
                 owned_key = self._owned_key(scope, agent_id, project_id)
+                linked_skills, _ = parse_skills_block(body)
                 result.append(
                     {
                         "id": agent_id,
@@ -559,6 +750,7 @@ class OpenCodeService:
                         "color": meta.get("color"),
                         "hidden": bool(meta.get("hidden")),
                         "bodyLength": len(body.strip()),
+                        "skillCount": len(linked_skills),
                         "updatedAt": datetime.fromtimestamp(stat.st_mtime).isoformat(
                             timespec="seconds"
                         ),
@@ -583,6 +775,13 @@ class OpenCodeService:
             raise ValueError(f"Agent 不存在: {scope}:{agent_id}")
         project = self.settings.project_by_id(project_id) if scope == "project" else None
         meta, body, _ = split_frontmatter(path.read_text(encoding="utf-8", errors="replace"))
+        linked_refs, clean_body = parse_skills_block(body)
+        linked, missing = self.resolve_agent_skills(
+            scope,
+            project["id"] if project else None,
+            linked_refs,
+            strict=False,
+        )
         return {
             "id": agent_id,
             "scope": scope,
@@ -596,7 +795,9 @@ class OpenCodeService:
             "steps": meta.get("steps"),
             "hidden": bool(meta.get("hidden")),
             "permissions": meta.get("permissions") or [],
-            "body": body.strip(),
+            "skills": linked,
+            "missingSkills": missing,
+            "body": clean_body.strip(),
             "owned": self._is_owned(
                 self.backups.owned(), scope, agent_id, project["id"] if project else None
             ),
@@ -621,15 +822,42 @@ class OpenCodeService:
         project_id = self._resolve_project_id(payload["scope"], payload.get("projectId"))
         target = self._target(payload["id"], payload["scope"], project_id)
         existing = target.exists()
-        warnings = self._warnings(payload, existing)
+
+        raw_body = payload.get("body") or ""
+        body_items, clean_body = parse_skills_block(raw_body)
+        # The file is the source of truth for what was linked before this save.
+        old_items = self._agent_skill_state(target) if existing else body_items
+        selected = payload.get("skills")
+        if selected is None:
+            selected = body_items
+        skills, _ = self.resolve_agent_skills(
+            payload["scope"], project_id, selected, strict=True
+        )
+
+        meta = agent_meta(payload)
+        meta["permissions"] = merge_skill_permissions(
+            meta.get("permissions") or [], old_items, skills
+        )
+        body = append_skills_block(clean_body, skills)
+        warnings = self._warnings(
+            payload, existing, permissions=meta["permissions"], skills=skills
+        )
         return {
-            "markdown": dump_agent_markdown(agent_meta(payload), payload.get("body") or ""),
+            "markdown": dump_agent_markdown(meta, body),
             "path": str(target),
             "exists": existing,
             "warnings": warnings,
+            "skills": skills,
         }
 
-    def _warnings(self, payload: dict[str, Any], existing: bool) -> list[str]:
+    def _warnings(
+        self,
+        payload: dict[str, Any],
+        existing: bool,
+        *,
+        permissions: list[dict[str, Any]] | None = None,
+        skills: list[dict[str, Any]] | None = None,
+    ) -> list[str]:
         warnings: list[str] = []
         agent_id = payload["id"]
         scope = payload["scope"]
@@ -643,10 +871,25 @@ class OpenCodeService:
             warnings.append("目标文件不是 AgentBoard 创建的，保存前会先备份；请确认不会覆盖手写内容")
         if agent_id in BUILTIN_AGENTS:
             warnings.append(f"ID {agent_id} 与内置 Agent 同名，保存后会覆盖内置行为")
-        for rule in payload.get("permissions") or []:
+        effective_permissions = (
+            permissions if permissions is not None else payload.get("permissions") or []
+        )
+        for rule in effective_permissions:
             if rule.get("action") == "*" and rule.get("effect") == "allow":
                 warnings.append("存在 action=* / effect=allow 的全权限规则，等同于放开所有工具")
                 break
+        for skill in skills or []:
+            runtime_id = skill["runtimeId"]
+            effect = skill_permission_effect(effective_permissions, runtime_id)
+            if effect in {"ask", "deny"}:
+                warnings.append(
+                    f"Skill {runtime_id} 的最终权限是 {effect}，关联后不会自动加载"
+                )
+            if not skill.get("description"):
+                warnings.append(
+                    f"Skill {runtime_id} 没有英文 description，OpenCode 不会自动展示，"
+                    "需要依赖 prompt 显式指定"
+                )
         if len((payload.get("body") or "").strip()) < 20:
             warnings.append("system prompt 过短，生成的 Agent 可能缺少必要约束")
         return warnings
@@ -683,7 +926,7 @@ class OpenCodeService:
         active = scope == "global" or self.settings.active_project_id == project_id
         try:
             if scope == "project" and active:
-                reload_result = self.activate_project(project_id)
+                reload_result = self.activate_project(project_id, adopt=False)
             elif scope == "global":
                 reload_result = self.reload()
             else:
@@ -693,7 +936,7 @@ class OpenCodeService:
             self.backups.rollback(snapshot["id"])
             if scope == "project" and active:
                 try:
-                    self.activate_project(project_id)
+                    self.activate_project(project_id, adopt=False)
                 except Exception:  # noqa: BLE001
                     pass
             raise
@@ -702,7 +945,7 @@ class OpenCodeService:
             self.backups.rollback(snapshot["id"])
             if scope == "project" and active:
                 try:
-                    self.activate_project(project_id)
+                    self.activate_project(project_id, adopt=False)
                 except Exception:  # noqa: BLE001
                     pass
             raise ValueError(
@@ -713,6 +956,7 @@ class OpenCodeService:
         return {
             "ok": True,
             "agent": self.get_agent(agent_id, scope, project_id),
+            "skills": preview.get("skills") or [],
             "path": str(target),
             "backupId": snapshot["id"],
             "warnings": preview["warnings"],
@@ -743,14 +987,14 @@ class OpenCodeService:
         active = scope == "global" or self.settings.active_project_id == project_id
         try:
             if scope == "project" and active:
-                reload_result = self.activate_project(project_id)
+                reload_result = self.activate_project(project_id, adopt=False)
             else:
                 reload_result = self.reload(project_id)
         except Exception:
             self.backups.rollback(snapshot["id"])
             if scope == "project" and active:
                 try:
-                    self.activate_project(project_id)
+                    self.activate_project(project_id, adopt=False)
                 except Exception:  # noqa: BLE001
                     pass
             raise
@@ -830,6 +1074,7 @@ class OpenCodeService:
                 "projectName": None,
                 "base": self.config_dir() / "skills",
                 "active": False,
+                "origin": "opencode",
             }
         ]
         for project in self.project_scopes():
@@ -842,6 +1087,7 @@ class OpenCodeService:
                         "projectName": project["name"],
                         "base": base,
                         "active": project["active"],
+                        "origin": "project",
                     }
                 )
         return roots
@@ -876,9 +1122,11 @@ class OpenCodeService:
                     {
                         "id": str(meta.get("name") or rel),
                         "dir": rel,
+                        "runtimeId": runtime_skill_id(rel),
                         "scope": scope,
                         "projectId": project_id,
                         "projectName": root["projectName"],
+                        "origin": root.get("origin", "project"),
                         "active": root["active"],
                         "path": str(path),
                         "description": str(meta.get("description") or ""),
@@ -930,6 +1178,183 @@ class OpenCodeService:
                 return item
         return None
 
+    def get_skill(
+        self, scope: str, project_id: str | None, dir_name: str
+    ) -> dict[str, Any]:
+        self.ensure_project_state()
+        if scope == "project":
+            project_id = self._resolve_project_id(scope, project_id)
+        elif scope == "global":
+            project_id = None
+        else:
+            raise ValueError(f"未知的 Skill 作用域：{scope}")
+        dir_name = validate_dir_name(dir_name)
+        _, target = self._skill_target(dir_name, scope, project_id)
+        skill_file = target / "SKILL.md"
+        if not skill_file.is_file():
+            raise ValueError(f"Skill 不存在：{scope}:{dir_name}")
+        meta, body = read_skill_markdown(skill_file)
+        return {
+            "id": str(meta.get("name") or dir_name),
+            "dir": dir_name,
+            "scope": scope,
+            "projectId": project_id,
+            "path": str(skill_file),
+            "description": str(meta.get("description") or ""),
+            "descriptionZh": description_zh_of(meta),
+            "body": body.strip(),
+        }
+
+    def update_skill(self, payload: dict[str, Any]) -> dict[str, Any]:
+        self.ensure_project_state()
+        scope = payload["scope"]
+        project_id = (
+            self._resolve_project_id(scope, payload.get("projectId"))
+            if scope == "project"
+            else None
+        )
+        dir_name = validate_dir_name(payload["dir"])
+        _, target = self._skill_target(dir_name, scope, project_id)
+        skill_file = target / "SKILL.md"
+        if not skill_file.is_file():
+            raise ValueError(f"Skill 不存在：{scope}:{dir_name}")
+
+        meta, _ = read_skill_markdown(skill_file)
+        body = str(payload.get("body") or "").strip()
+        if not body:
+            raise ValueError("请填写 SKILL.md 正文")
+        name = str(payload.get("name") or dir_name).strip() or dir_name
+        description = str(payload.get("description") or "").strip()
+        description_zh = str(payload.get("descriptionZh") or "").strip()
+        meta["name"] = name
+        meta["description"] = description or description_zh or name
+        if description_zh:
+            meta["description_zh"] = description_zh
+        else:
+            meta.pop("description_zh", None)
+            meta.pop("descriptionZh", None)
+
+        label = f"{scope}:{dir_name}"
+        snapshot = self.backups.snapshot([skill_file], "save-skill", label)
+        try:
+            write_skill_markdown(skill_file, meta, body)
+        except Exception:
+            self.backups.rollback(snapshot["id"])
+            raise
+
+        active = scope == "project" and self.settings.active_project_id == project_id
+        try:
+            if active:
+                reload_result = self.activate_project(project_id, adopt=False)
+            elif scope == "global":
+                reload_result = self.reload()
+            else:
+                reload_result = {"ok": True, "output": "项目未激活，未同步到全局"}
+        except Exception:
+            self.backups.rollback(snapshot["id"])
+            if active:
+                try:
+                    self.activate_project(project_id, adopt=False)
+                except Exception:  # noqa: BLE001
+                    pass
+            raise
+
+        item = self._skill_item(dir_name, scope, project_id)
+        return {
+            "ok": True,
+            "skill": item,
+            "scope": scope,
+            "backupId": snapshot["id"],
+            "reload": reload_result,
+            "verified": active or scope == "global",
+        }
+
+    def _parse_skill_generation_output(self, output: str) -> str:
+        texts: list[str] = []
+        for line in output.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if event.get("type") != "text":
+                continue
+            part = event.get("part") or {}
+            value = part.get("text")
+            if isinstance(value, str) and value.strip():
+                texts.append(value.strip())
+        markdown = "\n\n".join(texts).strip()
+        if markdown.startswith("```"):
+            lines = markdown.splitlines()
+            if lines and lines[0].startswith("```"):
+                lines = lines[1:]
+            if lines and lines[-1].strip() == "```":
+                lines = lines[:-1]
+            markdown = "\n".join(lines).strip()
+        return markdown
+
+    def generate_skill_markdown(self, payload: dict[str, Any]) -> dict[str, Any]:
+        name = str(payload.get("name") or "").strip()
+        description = str(payload.get("description") or "").strip()
+        description_zh = str(payload.get("descriptionZh") or "").strip()
+        current_body = str(payload.get("body") or "").strip()
+        if not description and not description_zh:
+            raise ValueError("请先填写中文描述，再让 AI 生成正文")
+        if len(current_body) > 3_000:
+            current_body = current_body[:3_000] + "…（已截断）"
+
+        prompt = f"""你是 OpenCode Skill 编写助手。请根据下面的需求，生成一份可直接保存为 SKILL.md 的 Markdown 正文。
+
+严格要求：
+1. 只输出 Markdown 正文，不要 YAML frontmatter（不要输出 ---），不要用代码围栏包裹全文，不要解释你的过程。
+2. 使用中文，结构清晰。建议包含：## When to use、## Inputs、## Steps、## Output、## Notes、## Examples，可按需取舍。
+3. 步骤必须具体、可执行、可验证；不要编造不存在的命令、路径、API 或字段。不确定的地方写“按项目实际情况补充”。
+4. 不要调用任何工具，不要读取文件，直接根据需求生成。
+5. 如果提供了“当前正文”，在保留有效信息的基础上优化结构、去重、补全边界条件和注意事项；如果没有，则从需求生成。
+6. 不要提及 Plan 模式、工具限制或“无法写入文件”，直接输出正文。
+
+Skill 名称：{name or '未填写'}
+中文描述：{description_zh or '未填写'}
+英文描述：{description or '未填写'}
+当前正文：{current_body or '无'}
+"""
+        # opencode on Windows is a .cmd wrapper: multi-line arguments get split
+        # by cmd.exe, so keep the whole prompt on one line.
+        prompt = "；".join(
+            part.strip() for part in prompt.splitlines() if part.strip()
+        )
+        # opencode is launched through a .cmd shim on Windows; neutralize
+        # characters that cmd.exe would otherwise interpret.
+        prompt = (
+            prompt.replace('"', '“')
+            .replace("&", "＆")
+            .replace("|", "｜")
+            .replace("<", "＜")
+            .replace(">", "＞")
+            .replace("^", "＾")
+            .replace("%", "％")
+        )
+        if len(prompt) > 6_000:
+            prompt = prompt[:6_000] + "…"
+        try:
+            proc = run_cli(
+                ["run", "--format", "json", "--agent", "plan", prompt],
+                cwd=self.settings.home,
+                timeout=300,
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError(f"AI 生成失败：{exc}") from exc
+
+        if proc.returncode != 0:
+            detail = ((proc.stdout or "") + (proc.stderr or "")).strip()
+            raise ValueError(f"AI 生成失败：{detail[:500] or 'opencode run 返回非 0'}")
+        markdown = self._parse_skill_generation_output(proc.stdout or "")
+        if not markdown:
+            raise ValueError("AI 没有返回可用正文，请检查 OpenCode 默认模型是否可用后重试")
+        return {"ok": True, "markdown": markdown}
+
     def create_skill(self, payload: dict[str, Any]) -> dict[str, Any]:
         self.ensure_project_state()
         scope = payload["scope"]
@@ -961,7 +1386,7 @@ class OpenCodeService:
         try:
             write_skill_markdown(target / "SKILL.md", meta, body)
             if scope == "project" and active:
-                reload_result = self.activate_project(project_id)
+                reload_result = self.activate_project(project_id, adopt=False)
             elif scope == "global":
                 reload_result = self.reload()
             else:
@@ -973,7 +1398,7 @@ class OpenCodeService:
             shutil.rmtree(target, ignore_errors=True)
             if scope == "project" and active:
                 try:
-                    self.activate_project(project_id)
+                    self.activate_project(project_id, adopt=False)
                 except Exception:  # noqa: BLE001
                     pass
             raise
@@ -1017,7 +1442,7 @@ class OpenCodeService:
             try:
                 shutil.copytree(fetched.root, target, ignore=COPY_IGNORE)
                 if scope == "project" and active:
-                    reload_result = self.activate_project(project_id)
+                    reload_result = self.activate_project(project_id, adopt=False)
                 elif scope == "global":
                     reload_result = self.reload()
                 else:
@@ -1029,7 +1454,7 @@ class OpenCodeService:
                 shutil.rmtree(target, ignore_errors=True)
                 if scope == "project" and active:
                     try:
-                        self.activate_project(project_id)
+                        self.activate_project(project_id, adopt=False)
                     except Exception:  # noqa: BLE001
                         pass
                 raise
@@ -1049,6 +1474,59 @@ class OpenCodeService:
                 "source": url,
                 "verified": active,
             }
+
+    def delete_skill(
+        self, scope: str, project_id: str | None, dir_name: str
+    ) -> dict[str, Any]:
+        self.ensure_project_state()
+        if scope not in {"global", "project"}:
+            raise ValueError(f"未知的 Skill 作用域：{scope}")
+        if scope == "project":
+            project_id = self._resolve_project_id(scope, project_id)
+        else:
+            project_id = None
+        dir_name = validate_dir_name(dir_name)
+        _, target = self._skill_target(dir_name, scope, project_id)
+        if not target.is_dir():
+            raise ValueError(f"Skill 不存在：{scope}:{dir_name}")
+
+        backup = (
+            self.settings.home
+            / "skill-backups"
+            / f"{datetime.now():%Y%m%d-%H%M%S-%f}"
+            / (project_id or "global")
+            / dir_name
+        )
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(target, backup)
+        self._remove_tree(target)
+
+        active = scope == "project" and self.settings.active_project_id == project_id
+        try:
+            if active:
+                reload_result = self.activate_project(project_id, adopt=False)
+            elif scope == "project":
+                reload_result = {"ok": True, "output": "项目未激活，未同步到全局"}
+            else:
+                reload_result = self.reload()
+        except Exception:
+            shutil.copytree(backup, target, dirs_exist_ok=True)
+            if active:
+                try:
+                    self.activate_project(project_id, adopt=False)
+                except Exception:  # noqa: BLE001
+                    pass
+            raise
+
+        return {
+            "ok": True,
+            "dir": dir_name,
+            "scope": scope,
+            "projectId": project_id,
+            "backup": str(backup),
+            "reload": reload_result,
+            "stillExists": target.exists(),
+        }
 
     # ------------------------------------------------------------------- mcp
     def mcp_list(self) -> dict[str, Any]:

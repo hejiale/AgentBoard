@@ -149,6 +149,12 @@ a {
   font-weight: 600;
 }
 
+.ab-skills-table .ant-table-thead > tr > th,
+.ab-skills-table .ant-table-tbody > tr > td {
+  padding-left: 20px !important;
+  padding-right: 20px !important;
+}
+
 .ant-btn {
   font-weight: 500;
 }

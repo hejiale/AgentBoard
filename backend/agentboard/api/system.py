@@ -5,11 +5,17 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 
 from agentboard.api.deps import get_opencode, get_settings
 from agentboard.config import Settings
-from agentboard.schemas import SettingsPayload, SkillImportPayload, SkillPayload
+from agentboard.schemas import (
+    SettingsPayload,
+    SkillGeneratePayload,
+    SkillImportPayload,
+    SkillPayload,
+    SkillUpdatePayload,
+)
 from agentboard.services.browser import BrowserError, resolve_executable
 from agentboard.services.opencode import OpenCodeService
 
@@ -152,6 +158,40 @@ def create_skill(
     payload: SkillPayload, opencode: OpenCodeService = Depends(get_opencode)
 ) -> dict[str, Any]:
     return opencode.create_skill(payload.model_dump())
+
+
+@router.post("/skills/generate")
+def generate_skill(
+    payload: SkillGeneratePayload, opencode: OpenCodeService = Depends(get_opencode)
+) -> dict[str, Any]:
+    return opencode.generate_skill_markdown(payload.model_dump())
+
+
+@router.get("/skills/detail")
+def get_skill(
+    scope: str = Query(default="global"),
+    projectId: str | None = Query(default=None),
+    dir: str = Query(min_length=1),
+    opencode: OpenCodeService = Depends(get_opencode),
+) -> dict[str, Any]:
+    return opencode.get_skill(scope, projectId, dir)
+
+
+@router.put("/skills")
+def update_skill(
+    payload: SkillUpdatePayload, opencode: OpenCodeService = Depends(get_opencode)
+) -> dict[str, Any]:
+    return opencode.update_skill(payload.model_dump())
+
+
+@router.delete("/skills")
+def delete_skill(
+    scope: str = Query(default="project"),
+    projectId: str | None = Query(default=None),
+    dir: str = Query(min_length=1),
+    opencode: OpenCodeService = Depends(get_opencode),
+) -> dict[str, Any]:
+    return opencode.delete_skill(scope, projectId, dir)
 
 
 @router.post("/skills/import")

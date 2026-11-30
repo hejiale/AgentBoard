@@ -6,6 +6,11 @@ $frontendDir = Join-Path $root "frontend"
 $python = Join-Path $backendDir ".venv\Scripts\python.exe"
 $pythonw = Join-Path $backendDir ".venv\Scripts\pythonw.exe"
 
+# AgentBoard 数据目录：默认放 D 盘，可用 AGENTBOARD_HOME 覆盖
+if (-not $env:AGENTBOARD_HOME) {
+  $env:AGENTBOARD_HOME = "D:\AgentBoardData"
+}
+
 if (-not (Test-Path $python)) {
   Write-Host "==> 安装后端依赖 (uv sync --all-extras)"
   uv sync --project $backendDir --all-extras
@@ -49,9 +54,9 @@ for ($i = 0; $i -lt 80; $i++) {
 }
 
 if (-not $ready) {
-  Write-Host "启动失败，查看 %LOCALAPPDATA%\AgentBoard\logs\agentboard.log"
+  Write-Host "启动失败，查看 $env:AGENTBOARD_HOME\logs\agentboard.log"
   exit 1
 }
 
 Write-Host "==> 客户端已启动（关闭窗口即可退出）"
-Write-Host "    日志: %LOCALAPPDATA%\AgentBoard\logs\agentboard.log"
+Write-Host "    日志: $env:AGENTBOARD_HOME\logs\agentboard.log"

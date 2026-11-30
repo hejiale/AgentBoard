@@ -12,6 +12,7 @@ import {
   Tag,
 } from 'antd';
 import type { FormInstance } from 'antd';
+import { RobotOutlined } from '@ant-design/icons';
 import { postJson } from '../api';
 import type { ProjectItem, Scope, SkillSaveResult } from '../types';
 
@@ -111,6 +112,7 @@ export default function SkillDrawer({
   const [createForm] = Form.useForm();
   const [importForm] = Form.useForm();
   const [busy, setBusy] = useState(false);
+  const [generating, setGenerating] = useState(false);
   const hasProject = projects.length > 0;
 
   useEffect(() => {
@@ -151,6 +153,45 @@ export default function SkillDrawer({
             : `${skillLabel(savedScope, result.skill?.dir ?? '')} 已写入，但 reload 有告警`
           : `${skillLabel(savedScope, result.skill?.dir ?? '')} 已保存到 AgentBoard；项目未激活，暂未同步全局`,
       );
+    }
+  };
+
+  const generateBody = async () => {
+    const descriptionZh = String(createForm.getFieldValue('descriptionZh') ?? '').trim();
+    const description = String(createForm.getFieldValue('description') ?? '').trim();
+    if (!descriptionZh && !description) {
+      message.warning('请先填写中文或英文描述');
+      return;
+    }
+    const currentBody = String(createForm.getFieldValue('body') ?? '');
+    const bodyForPrompt =
+      currentBody.trim() === BODY_TEMPLATE.trim() ? '' : currentBody;
+    setGenerating(true);
+    const messageKey = 'skill-generate';
+    message.loading({
+      key: messageKey,
+      content: 'AI 正在生成正文，请稍候…',
+      duration: 0,
+    });
+    try {
+      const result = await postJson<{ markdown: string }>('/skills/generate', {
+        name: createForm.getFieldValue('name') ?? '',
+        description,
+        descriptionZh,
+        body: bodyForPrompt,
+      });
+      createForm.setFieldsValue({ body: result.markdown });
+      message.success({
+        key: messageKey,
+        content: 'AI 已生成正文，请检查后保存',
+      });
+    } catch (err) {
+      message.error({
+        key: messageKey,
+        content: (err as Error).message,
+      });
+    } finally {
+      setGenerating(false);
     }
   };
 
@@ -232,7 +273,7 @@ export default function SkillDrawer({
             key: 'create',
             label: '本地新建',
             children: (
-              <Form form={createForm} layout="vertical" disabled={busy}>
+              <Form form={createForm} layout="vertical" disabled={busy || generating}>
                 <div className="grid gap-4 sm:grid-cols-2">
                   <Form.Item
                     label="目录名"
@@ -287,10 +328,25 @@ export default function SkillDrawer({
                 </Form.Item>
 
                 <Form.Item
-                  label="SKILL.md 正文"
+                  label={
+                    <span className="flex items-center gap-2">
+                      SKILL.md 正文
+                      <Button
+                        type="link"
+                        size="small"
+                        icon={<RobotOutlined />}
+                        loading={generating}
+                        disabled={busy}
+                        onClick={generateBody}
+                        className="!px-0 !text-[11px]"
+                      >
+                        AI 生成 / 优化
+                      </Button>
+                    </span>
+                  }
                   name="body"
                   rules={[{ required: true, message: '请填写正文' }]}
-                  extra="Markdown 步骤 / 约束；不要在这里执行脚本。"
+                  extra="填写中文描述后可让 AI 生成；已有正文时会按原内容优化。生成后请检查再保存。"
                 >
                   <Input.TextArea rows={12} className="!font-mono !text-[12px]" />
                 </Form.Item>

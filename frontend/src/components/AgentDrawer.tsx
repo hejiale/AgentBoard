@@ -16,8 +16,17 @@ import {
 } from 'antd';
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons';
 import { api, postJson } from '../api';
-import type { AgentDetail, AgentPayload, PermissionRule, ProjectItem, SaveResult, Scope } from '../types';
-import { agentPath, buildAgentPreview, shortPath } from '../utils';
+import type {
+  AgentDetail,
+  AgentPayload,
+  AgentSkillOption,
+  AgentSkillRef,
+  PermissionRule,
+  ProjectItem,
+  SaveResult,
+  Scope,
+} from '../types';
+import { agentPath, buildAgentPreview, shortPath, skillKey } from '../utils';
 import { AGENT_TEMPLATES } from '../templates';
 
 interface PreviewResult {
@@ -79,16 +88,53 @@ export default function AgentDrawer({
   const [saving, setSaving] = useState(false);
   const [checking, setChecking] = useState(false);
   const [check, setCheck] = useState<PreviewResult | null>(null);
+  const [skillOptions, setSkillOptions] = useState<AgentSkillOption[]>([]);
+  const [missingSkills, setMissingSkills] = useState<AgentSkillRef[]>([]);
+  const [skillsLoading, setSkillsLoading] = useState(false);
   const scopeValue = Form.useWatch('scope', form) as Scope | undefined;
+  const projectIdValue = Form.useWatch('projectId', form) as string | null | undefined;
+  const selectedSkillKeys = Form.useWatch('skills', form) as string[] | undefined;
   const hasProject = projects.length > 0;
 
   const watched = Form.useWatch([], form) as Partial<AgentPayload> | undefined;
-  const preview = useMemo(() => buildAgentPreview(watched ?? {}), [watched]);
+  const previewSkills = useMemo(() => {
+    const byKey = new Map(skillOptions.map((item) => [skillKey(item), item]));
+    return (selectedSkillKeys ?? [])
+      .map((key) => byKey.get(key))
+      .filter((item): item is AgentSkillOption => Boolean(item));
+  }, [selectedSkillKeys, skillOptions]);
+  const preview = useMemo(
+    () => buildAgentPreview(watched ?? {}, previewSkills),
+    [watched, previewSkills],
+  );
+  const skillGroups = useMemo(() => {
+    const toOption = (item: AgentSkillOption) => ({
+      value: skillKey(item),
+      label: `${item.runtimeId}${
+        item.name && item.name !== item.runtimeId ? ` · ${item.name}` : ''
+      }`,
+      title: item.descriptionZh || item.description || item.path,
+    });
+    const projectSkills = skillOptions.filter((item) => item.scope === 'project');
+    const globalSkills = skillOptions.filter((item) => item.scope === 'global');
+    return [
+      projectSkills.length
+        ? {
+            label: `项目级 · ${projectSkills[0].projectName ?? ''}`,
+            options: projectSkills.map(toOption),
+          }
+        : null,
+      globalSkills.length ? { label: '全局', options: globalSkills.map(toOption) } : null,
+    ].filter((group): group is { label: string; options: ReturnType<typeof toOption>[] } =>
+      Boolean(group),
+    );
+  }, [skillOptions]);
 
   useEffect(() => {
     if (!open) return;
     setTab('form');
     setCheck(null);
+    setMissingSkills([]);
     form.resetFields();
     if (mode === 'edit' && agentId) {
       setLoading(true);
@@ -107,8 +153,10 @@ export default function AgentDrawer({
             steps: detail.steps,
             hidden: detail.hidden,
             permissions: detail.permissions?.length ? detail.permissions : DEFAULT_RULES,
+            skills: (detail.skills ?? []).map(skillKey),
             body: detail.body,
           });
+          setMissingSkills(detail.missingSkills ?? []);
         })
         .catch((err: Error) => message.error(err.message))
         .finally(() => setLoading(false));
@@ -120,13 +168,71 @@ export default function AgentDrawer({
         mode: 'primary',
         color: '#2c7a63',
         permissions: DEFAULT_RULES,
+        skills: [],
         body: '',
       });
     }
   }, [open, mode, agentId, scope, projectId, activeProjectId, projects, form, message]);
 
+  useEffect(() => {
+    if (!open) return;
+    const effectiveScope = scopeValue ?? scope;
+    const effectiveProjectId =
+      effectiveScope === 'project'
+        ? projectIdValue || projectId || activeProjectId || projects[0]?.id || null
+        : null;
+    if (effectiveScope === 'project' && !effectiveProjectId) {
+      setSkillOptions([]);
+      return;
+    }
+    let cancelled = false;
+    setSkillsLoading(true);
+    const params = new URLSearchParams({ scope: effectiveScope });
+    if (effectiveProjectId) params.set('projectId', effectiveProjectId);
+    api<{ skills: AgentSkillOption[] }>(`/agents/skills?${params.toString()}`)
+      .then((data) => {
+        if (!cancelled) setSkillOptions(data.skills);
+      })
+      .catch((err: Error) => {
+        if (!cancelled) {
+          setSkillOptions([]);
+          message.error(err.message);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setSkillsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    open,
+    scopeValue,
+    projectIdValue,
+    scope,
+    projectId,
+    activeProjectId,
+    projects,
+    message,
+  ]);
+
   const collect = async (): Promise<AgentPayload> => {
     const values = await form.validateFields();
+    const byKey = new Map(skillOptions.map((item) => [skillKey(item), item]));
+    const selected = (values.skills ?? []) as string[];
+    if (skillsLoading) {
+      throw new Error('Skill 列表加载中，请稍候再保存');
+    }
+    if (selected.length > 0 && skillOptions.length === 0 && missingSkills.length === 0) {
+      throw new Error('Skill 列表加载失败，请重试');
+    }
+    const skills = selected
+      .map((key) => byKey.get(key))
+      .filter((item): item is AgentSkillOption => Boolean(item))
+      .map((item) => ({ scope: item.scope, projectId: item.projectId, dir: item.dir }));
+    if (selected.length !== skills.length) {
+      message.warning('部分 Skill 当前不可用，已从本次保存中移除');
+    }
     return {
       id: values.id,
       scope: values.scope,
@@ -142,6 +248,7 @@ export default function AgentDrawer({
         resource: rule.resource || '*',
         effect: rule.effect,
       })),
+      skills,
       body: values.body ?? '',
     };
   };
@@ -318,11 +425,13 @@ export default function AgentDrawer({
                     <Radio.Group
                       disabled={mode === 'edit'}
                       onChange={(event) => {
-                        if (event.target.value === 'project' && !form.getFieldValue('projectId')) {
-                          form.setFieldsValue({
-                            projectId: activeProjectId || projects[0]?.id || null,
-                          });
+                        const nextScope = event.target.value as Scope;
+                        const patch: Record<string, unknown> = { skills: [] };
+                        if (nextScope === 'global') patch.projectId = null;
+                        if (nextScope === 'project' && !form.getFieldValue('projectId')) {
+                          patch.projectId = activeProjectId || projects[0]?.id || null;
                         }
+                        form.setFieldsValue(patch);
                       }}
                     >
                       <Radio.Button value="global">全局</Radio.Button>
@@ -347,6 +456,7 @@ export default function AgentDrawer({
                     <Select
                       disabled={mode === 'edit' || !hasProject}
                       placeholder="选择已加入的项目"
+                      onChange={() => form.setFieldsValue({ skills: [] })}
                       options={projects.map((project) => ({
                         value: project.id,
                         label: `${project.name}${project.id === activeProjectId ? ' · 当前' : ''}`,
@@ -357,6 +467,38 @@ export default function AgentDrawer({
 
                 <Form.Item label="描述" name="description">
                   <Input placeholder="一句话说明这个 Agent 负责什么" maxLength={400} />
+                </Form.Item>
+
+                {missingSkills.length > 0 && (
+                  <Alert
+                    className="mb-4"
+                    type="warning"
+                    showIcon
+                    message="有关联的 Skill 已不存在"
+                    description={
+                      <div className="text-[12px]">
+                        {missingSkills
+                          .map((skill) => `${skill.scope}:${skill.dir}`)
+                          .join('、')}
+                        。保存时会移除这些失效引用。
+                      </div>
+                    }
+                  />
+                )}
+
+                <Form.Item
+                  label="关联 Skills"
+                  name="skills"
+                  extra="项目级 Agent 可选全局 + 所选项目的 Skill；保存时会写入 skill 权限和 system prompt 中的可用 Skills 区块。"
+                >
+                  <Select
+                    mode="multiple"
+                    allowClear
+                    loading={skillsLoading}
+                    placeholder="选择这个 Agent 可以调用的 Skill"
+                    optionFilterProp="label"
+                    options={skillGroups}
+                  />
                 </Form.Item>
 
                 <div className="grid grid-cols-3 gap-x-4">

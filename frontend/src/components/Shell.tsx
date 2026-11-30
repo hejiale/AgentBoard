@@ -10,12 +10,14 @@ import {
   ReloadOutlined,
   RobotOutlined,
   SettingOutlined,
+  SyncOutlined,
 } from '@ant-design/icons';
 import { Button, Tooltip } from 'antd';
 import type { SessionBootstrap } from '../api';
 import type { RouteKey } from '../routes';
 import Overview from '../pages/Overview';
 import Projects from '../pages/Projects';
+import Sync from '../pages/Sync';
 import Agents from '../pages/Agents';
 import Skills from '../pages/Skills';
 import BrowserLab from '../pages/BrowserLab';
@@ -27,6 +29,7 @@ import { formatVersion, shortPath } from '../utils';
 const ROUTES: Record<RouteKey, { label: string; hint: string; sub: string }> = {
   overview: { label: '概览', hint: 'STATUS', sub: '本机 OpenCode 与工作台状态' },
   projects: { label: '项目', hint: 'WORKSPACES', sub: '多个项目目录与当前项目' },
+  sync: { label: '同步', hint: 'PROJECT SYNC', sub: '把项目内 Agent / Skill 同步到项目备份' },
   agents: { label: 'Agents', hint: 'MARKDOWN', sub: '生成、编辑并校验 Agent 文件' },
   skills: { label: 'Skills', hint: 'SKILL.MD', sub: '全局与项目级 Skill' },
   browser: { label: '调试台', hint: 'EDGE · CDP', sub: '外部浏览器打开页面，收集 console / 网络 / 截图' },
@@ -37,6 +40,7 @@ const ROUTES: Record<RouteKey, { label: string; hint: string; sub: string }> = {
 const NAV: { key: RouteKey; icon: ReactNode }[] = [
   { key: 'overview', icon: <AppstoreOutlined /> },
   { key: 'projects', icon: <FolderOpenOutlined /> },
+  { key: 'sync', icon: <SyncOutlined /> },
   { key: 'agents', icon: <RobotOutlined /> },
   { key: 'skills', icon: <FileTextOutlined /> },
   { key: 'browser', icon: <BugOutlined /> },
@@ -84,6 +88,8 @@ export default function Shell({ session, onSessionRefresh }: Props) {
     switch (route) {
       case 'projects':
         return <Projects session={session} onChanged={onSessionRefresh} />;
+      case 'sync':
+        return <Sync />;
       case 'agents':
         return <Agents session={session} createSignal={createSignal} />;
       case 'skills':

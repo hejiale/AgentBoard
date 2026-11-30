@@ -163,7 +163,7 @@ export default function Agents({ session, createSignal }: Props) {
     {
       title: 'Agent',
       dataIndex: 'id',
-      width: 260,
+      width: 300,
       render: (_value, record) => (
         <div className="flex items-start gap-2.5">
           <span
@@ -171,7 +171,23 @@ export default function Agents({ session, createSignal }: Props) {
             style={{ background: record.color || '#9aa8a1' }}
           />
           <div className="min-w-0">
-            <div className="ab-code truncate text-[12.5px] font-semibold text-ink">{record.id}</div>
+            <div className="flex items-center gap-2">
+              <span className="ab-code truncate text-[12.5px] font-semibold text-ink">
+                {record.id}
+              </span>
+              <Tag
+                variant="filled"
+                color={record.mode === 'subagent' ? 'gold' : 'green'}
+                className="!m-0 !text-[10px]"
+              >
+                {record.mode}
+              </Tag>
+              {record.skillCount > 0 && (
+                <Tag variant="filled" color="blue" className="!m-0 !text-[10px]">
+                  {record.skillCount} skills
+                </Tag>
+              )}
+            </div>
             <div className="mt-0.5 truncate text-[11px] text-muted" title={record.path}>
               {shortPath(record.path, 2)}
             </div>
@@ -187,16 +203,6 @@ export default function Agents({ session, createSignal }: Props) {
         <span className="whitespace-normal break-words text-[13px] leading-5 text-ink">
           {value || '—'}
         </span>
-      ),
-    },
-    {
-      title: '模式',
-      dataIndex: 'mode',
-      width: 110,
-      render: (value: string) => (
-        <Tag variant="filled" color={value === 'subagent' ? 'gold' : 'green'} className="!m-0">
-          {value}
-        </Tag>
       ),
     },
     {
@@ -347,7 +353,7 @@ export default function Agents({ session, createSignal }: Props) {
           dataSource={filtered}
           columns={columns}
           loading={loading}
-          scroll={{ x: 1200 }}
+          scroll={{ x: 1120 }}
           pagination={{ pageSize: 12, hideOnSinglePage: true, showSizeChanger: false }}
           size="middle"
           locale={{
