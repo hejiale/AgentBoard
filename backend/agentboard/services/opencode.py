@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -266,6 +267,9 @@ class OpenCodeService:
     def _store_skills(self, project_id: str) -> Path:
         return self._store_root(project_id) / "skills"
 
+    def _store_commands(self, project_id: str) -> Path:
+        return self._store_root(project_id) / "commands"
+
     def _overlay_path(self) -> Path:
         return self.settings.home / "project-overlay.json"
 
@@ -356,6 +360,9 @@ class OpenCodeService:
                     if kind == "agent":
                         source.parent.mkdir(parents=True, exist_ok=True)
                         shutil.copy2(target, source)
+                    elif kind == "command":
+                        source.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(target, source)
                     elif kind == "skill" and target.is_dir():
                         if source.exists():
                             shutil.rmtree(source, ignore_errors=True)
@@ -375,6 +382,7 @@ class OpenCodeService:
         self._remove_overlay(adopt=adopt_old)
         global_agents = self.config_dir() / "agents"
         global_skills = self.config_dir() / "skills"
+        global_commands = self.config_dir() / "commands"
         items: list[dict[str, Any]] = []
 
         store_agents = self._store_agents(project_id)
@@ -422,6 +430,28 @@ class OpenCodeService:
                     }
                 )
 
+        store_commands = self._store_commands(project_id)
+        if store_commands.is_dir():
+            for source in sorted(store_commands.rglob("*.md")):
+                rel = source.relative_to(store_commands)
+                target = global_commands / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                replaced = (
+                    self._backup_overlay_target(target, "commands", rel)
+                    if target.exists()
+                    else None
+                )
+                shutil.copy2(source, target)
+                items.append(
+                    {
+                        "kind": "command",
+                        "id": rel.as_posix()[:-3],
+                        "store": str(source),
+                        "target": str(target),
+                        "replaced": replaced,
+                    }
+                )
+
         self._write_overlay(
             {
                 "version": 1,
@@ -453,6 +483,8 @@ class OpenCodeService:
             path.is_file() for path in self._store_agents(active).rglob("*.md")
         ) or any(
             path.is_file() for path in self._store_skills(active).rglob("SKILL.md")
+        ) or any(
+            path.is_file() for path in self._store_commands(active).rglob("*.md")
         )
         if not has_store_items and not data.get("items"):
             self._write_overlay(
@@ -469,11 +501,12 @@ class OpenCodeService:
         self, project: dict[str, Any], backup_root: Path
     ) -> dict[str, int]:
         base = Path(project["path"])
-        counts = {"agents": 0, "skills": 0}
+        counts = {"agents": 0, "skills": 0, "commands": 0}
         if not base.is_dir():
             return counts
         store_agents = self._store_agents(project["id"])
         store_skills = self._store_skills(project["id"])
+        store_commands = self._store_commands(project["id"])
         agent_root = base / ".opencode" / "agents"
         if agent_root.is_dir():
             for source in sorted(agent_root.rglob("*.md")):
@@ -503,6 +536,20 @@ class OpenCodeService:
                 shutil.copytree(source_dir, destination, dirs_exist_ok=True)
                 counts["skills"] += 1
                 log.info("synced project skill %s:%s", project["id"], rel.as_posix())
+
+        for commands_root in (base / ".opencode" / "commands", base / "commands"):
+            if not commands_root.is_dir():
+                continue
+            for source in sorted(commands_root.rglob("*.md")):
+                rel = source.relative_to(commands_root)
+                backup = backup_root / "commands" / rel
+                backup.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, backup)
+                destination = store_commands / rel
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, destination)
+                counts["commands"] += 1
+                log.info("synced project command %s:%s", project["id"], rel.as_posix())
         return counts
 
     def ensure_project_state(self) -> None:
@@ -578,6 +625,7 @@ class OpenCodeService:
                 "path": project["path"],
                 "agents": 0,
                 "skills": 0,
+                "commands": 0,
                 "ok": True,
             }
             try:
@@ -585,7 +633,7 @@ class OpenCodeService:
                     project, backup_root / project["id"]
                 )
                 entry.update(counts)
-                if counts["agents"] or counts["skills"]:
+                if counts["agents"] or counts["skills"] or counts["commands"]:
                     changed_projects.add(project["id"])
             except Exception as exc:  # noqa: BLE001
                 entry["ok"] = False
@@ -610,6 +658,7 @@ class OpenCodeService:
             "projects": results,
             "agents": sum(item["agents"] for item in results),
             "skills": sum(item["skills"] for item in results),
+            "commands": sum(item["commands"] for item in results),
             "activeProjectId": active,
             "reload": reload_result,
         }
@@ -1221,6 +1270,97 @@ class OpenCodeService:
             return {"ok": proc.returncode == 0, "output": output}
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "output": str(exc)}
+
+    def _command_target(
+        self, command_id: str, scope: str, project_id: str | None = None
+    ) -> Path:
+        normalized = str(command_id or "").replace("\\", "/").strip().strip("/")
+        if (
+            not normalized
+            or normalized.startswith("/")
+            or re.match(r"^[A-Za-z]:", normalized)
+            or any(part in {"", ".", ".."} for part in normalized.split("/"))
+        ):
+            raise ValueError("非法的命令 ID")
+        if scope == "project":
+            project = self.require_project(project_id)
+            base = self._store_commands(project["id"])
+        elif scope == "global":
+            base = self.config_dir() / "commands"
+        else:
+            raise ValueError("未知的命令作用域")
+        target = (base / f"{normalized}.md").resolve()
+        base_resolved = base.resolve()
+        if base_resolved not in target.parents and target.parent != base_resolved:
+            raise ValueError("非法的命令路径")
+        return target
+
+    def command_path(
+        self, command_id: str, scope: str, project_id: str | None = None
+    ) -> str:
+        return str(self._command_target(command_id, scope, project_id))
+
+    def save_command_file(
+        self,
+        command_id: str,
+        scope: str,
+        project_id: str | None,
+        markdown: str,
+    ) -> dict[str, Any]:
+        self.ensure_project_state()
+        target = self._command_target(command_id, scope, project_id)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        label = f"{scope}:{command_id}"
+        snapshot = self.backups.snapshot([target], "save-command", label)
+        active = scope == "global" or self.settings.active_project_id == project_id
+        try:
+            tmp = target.with_name(target.name + ".agentboard.tmp")
+            tmp.write_text(markdown, encoding="utf-8", newline="\n")
+            os.replace(tmp, target)
+            if scope == "project" and active:
+                reload_result = self.activate_project(project_id, adopt=False)
+            else:
+                reload_result = self.reload()
+        except Exception:
+            self.backups.rollback(snapshot["id"])
+            if scope == "project" and active and project_id:
+                try:
+                    self.activate_project(project_id, adopt=False)
+                except Exception:  # noqa: BLE001
+                    pass
+            raise
+        return {
+            "ok": True,
+            "path": str(target),
+            "backupId": snapshot["id"],
+            "reload": reload_result,
+        }
+
+    def delete_command_file(
+        self, command_id: str, scope: str, project_id: str | None = None
+    ) -> dict[str, Any]:
+        self.ensure_project_state()
+        target = self._command_target(command_id, scope, project_id)
+        if not target.exists():
+            return {"ok": True, "removed": False, "path": str(target)}
+        snapshot = self.backups.snapshot([target], "delete-command", f"{scope}:{command_id}")
+        active = scope == "global" or self.settings.active_project_id == project_id
+        try:
+            target.unlink()
+            if scope == "project" and active:
+                reload_result = self.activate_project(project_id, adopt=False)
+            else:
+                reload_result = self.reload()
+        except Exception:
+            self.backups.rollback(snapshot["id"])
+            raise
+        return {
+            "ok": True,
+            "removed": True,
+            "path": str(target),
+            "backupId": snapshot["id"],
+            "reload": reload_result,
+        }
 
     # ---------------------------------------------------------------- skills
     def skill_locations(self) -> list[dict[str, Any]]:

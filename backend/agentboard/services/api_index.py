@@ -1372,6 +1372,96 @@ class ApiIndexStore:
                 return result
         return {"query": query, "count": 0, "endpoints": []}
 
+    def endpoints_for_page(
+        self, project_id: str, page_file: str, limit: int = 100
+    ) -> dict[str, Any]:
+        page_file = str(page_file or "").strip().replace("\\", "/").lstrip("/")
+        if page_file.startswith("./"):
+            page_file = page_file[2:]
+        if not page_file:
+            return {"count": 0, "endpoints": []}
+        limit = max(1, min(int(limit), 500))
+        suffix = f"%/{page_file}"
+        with self._lock, self._db() as connection:
+            rows = connection.execute(
+                """
+                SELECT DISTINCT e.* FROM kb_api_endpoints e
+                JOIN kb_api_pages p
+                  ON p.endpoint_id = e.id AND p.project_id = e.project_id
+                WHERE e.project_id = ? AND (p.page_file = ? OR p.page_file LIKE ?)
+                ORDER BY e.path, e.method
+                LIMIT ?
+                """,
+                (project_id, page_file, suffix, limit),
+            ).fetchall()
+            items = self._endpoint_items(connection, rows)
+        return {"pageFile": page_file, "count": len(items), "endpoints": items}
+
+    def endpoints_for_service(
+        self, project_id: str, service: str, limit: int = 200
+    ) -> dict[str, Any]:
+        service = str(service or "").strip()
+        if not service:
+            return {"count": 0, "endpoints": []}
+        limit = max(1, min(int(limit), 500))
+        like = f"%{service}%"
+        with self._lock, self._db() as connection:
+            rows = connection.execute(
+                """
+                SELECT e.* FROM kb_api_endpoints e
+                WHERE e.project_id = ?
+                  AND (e.service_file LIKE ? OR e.service_name LIKE ?)
+                ORDER BY e.path, e.method
+                LIMIT ?
+                """,
+                (project_id, like, like, limit),
+            ).fetchall()
+            items = self._endpoint_items(connection, rows)
+        return {"service": service, "count": len(items), "endpoints": items}
+
+    @staticmethod
+    def _endpoint_items(
+        connection: sqlite3.Connection, rows: list[sqlite3.Row]
+    ) -> list[dict[str, Any]]:
+        endpoint_ids = [row["id"] for row in rows]
+        pages: dict[str, list[dict[str, Any]]] = {}
+        if endpoint_ids:
+            placeholders = ", ".join("?" for _ in endpoint_ids)
+            page_rows = connection.execute(
+                f"""
+                SELECT * FROM kb_api_pages
+                WHERE endpoint_id IN ({placeholders})
+                ORDER BY app, page_file
+                """,
+                endpoint_ids,
+            ).fetchall()
+            for page in page_rows:
+                pages.setdefault(page["endpoint_id"], []).append(
+                    {
+                        "app": page["app"],
+                        "pageFile": page["page_file"],
+                        "routePath": page["route_path"],
+                        "confidence": page["confidence"],
+                        "evidence": page["evidence"],
+                    }
+                )
+        return [
+            {
+                "id": row["id"],
+                "domain": row["domain"],
+                "method": row["method"],
+                "path": row["path"],
+                "operationId": row["operation_id"],
+                "summary": row["summary"],
+                "tags": row["tags"],
+                "serviceFile": row["service_file"],
+                "serviceName": row["service_name"],
+                "pageCount": len(pages.get(row["id"], [])),
+                "pages": pages.get(row["id"], []),
+            }
+            for row in rows
+        ]
+
     # ------------------------------------------------------------------- stats
     @staticmethod
     def _normalize_query(query: str) -> tuple[str, str | None]:

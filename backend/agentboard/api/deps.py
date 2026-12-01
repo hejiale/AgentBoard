@@ -11,6 +11,7 @@ from agentboard.services.generation_jobs import GenerationJobStore
 from agentboard.services.knowledge import KnowledgeStore
 from agentboard.services.opencode import OpenCodeService
 from agentboard.services.api_index import ApiIndexStore
+from agentboard.services.prompts import PromptStore
 from agentboard.services.test_cases import TestCaseStore
 from agentboard.services.test_runner import TestCaseRunner
 
@@ -45,6 +46,10 @@ def get_knowledge(request: Request) -> KnowledgeStore:
 
 def get_api_index(request: Request) -> ApiIndexStore:
     return request.app.state.api_index
+
+
+def get_prompts(request: Request) -> PromptStore:
+    return request.app.state.prompts
 
 
 def get_test_case_runner(request: Request) -> TestCaseRunner:

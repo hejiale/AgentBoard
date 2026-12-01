@@ -22,6 +22,7 @@ from agentboard.api import (
     knowledge,
     ocr,
     projects,
+    prompts,
     system,
     test_cases,
 )
@@ -32,6 +33,7 @@ from agentboard.services.browser import BrowserError, BrowserManager
 from agentboard.services.generation_jobs import GenerationJobStore
 from agentboard.services.knowledge import KnowledgeStore
 from agentboard.services.opencode import GenerationError, OpenCodeNotFound, OpenCodeService
+from agentboard.services.prompts import PromptStore
 from agentboard.services.test_cases import TestCaseStore
 from agentboard.services.test_runner import TestCaseRunner
 
@@ -72,6 +74,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     test_case_store = TestCaseStore(settings)
     knowledge_store = KnowledgeStore(settings)
     api_index_store = ApiIndexStore(settings)
+    prompt_store = PromptStore(settings)
     test_case_runner = TestCaseRunner(
         settings, browser_manager, test_case_store, knowledge_store
     )
@@ -108,6 +111,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.test_cases = test_case_store
     app.state.knowledge = knowledge_store
     app.state.api_index = api_index_store
+    app.state.prompts = prompt_store
     app.state.test_case_runner = test_case_runner
 
     @app.middleware("http")
@@ -178,6 +182,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(knowledge.router, prefix="/api")
     app.include_router(api_index.router, prefix="/api")
     app.include_router(ocr.router, prefix="/api")
+    app.include_router(prompts.router, prefix="/api")
 
     @app.api_route(
         "/api/{full_path:path}",

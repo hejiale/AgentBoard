@@ -264,6 +264,18 @@ class OcrSavePayload(BaseModel):
     runId: str | None = Field(default=None, max_length=120)
 
 
+class PromptPayload(BaseModel):
+    scope: Literal["global", "project"] = "global"
+    projectId: str | None = Field(default=None, max_length=80)
+    kind: Literal["snippet", "command"] = "snippet"
+    commandId: str | None = Field(default=None, max_length=200)
+    title: str = Field(min_length=1, max_length=200)
+    description: str = Field(default="", max_length=2000)
+    body: str = Field(min_length=1, max_length=100_000)
+    tags: str = Field(default="", max_length=500)
+    meta: dict[str, Any] = Field(default_factory=dict)
+
+
 class KBErrorUpdatePayload(BaseModel):
     status: Literal["open", "known", "fixed"] | None = None
     rootCause: str | None = Field(default=None, max_length=4000)

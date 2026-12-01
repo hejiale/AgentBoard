@@ -11,6 +11,7 @@ interface SyncProjectResult {
   path: string;
   agents: number;
   skills: number;
+  commands: number;
   ok: boolean;
   error?: string;
 }
@@ -20,6 +21,7 @@ interface SyncResult {
   projects: SyncProjectResult[];
   agents: number;
   skills: number;
+  commands: number;
   backupDir: string;
   activeProjectId: string;
   reload?: { ok: boolean; output: string };
@@ -32,12 +34,13 @@ export default function Sync() {
 
   const run = () => {
     modal.confirm({
-      title: '同步所有项目的 Agent / Skill？',
+      title: '同步所有项目的 Agent / Skill / Command？',
       content: (
         <div className="text-[13px] leading-6">
           会扫描每个项目的 <span className="ab-code">.opencode/agents</span>、
           <span className="ab-code">skills/</span>、
-          <span className="ab-code">.opencode/skills/</span>，
+          <span className="ab-code">.opencode/skills/</span>、
+          <span className="ab-code">.opencode/commands/</span>，
           备份后复制到 AgentBoard 对应项目备份。
           <strong>项目目录里的原文件会保留，不会被删除。</strong>
           备份在 <span className="ab-code">migrations/</span>。
@@ -56,7 +59,7 @@ export default function Sync() {
             );
           } else {
             message.success(
-              `同步完成：${data.agents} 个 Agent，${data.skills} 个 Skill`,
+              `同步完成：${data.agents} 个 Agent，${data.skills} 个 Skill，${data.commands} 个 Command`,
             );
           }
         } catch (err) {
@@ -73,7 +76,7 @@ export default function Sync() {
       <PageHeader
         eyebrow="Project sync"
         title="同步项目配置"
-        description="把各个项目目录里已有的 Agent / Skill 同步到 AgentBoard，并保存为该项目的项目级备份。"
+        description="把各个项目目录里已有的 Agent / Skill / Command 同步到 AgentBoard，并保存为该项目的项目级备份。"
         actions={
           <Button type="primary" icon={<SyncOutlined />} loading={busy} onClick={run}>
             同步所有项目
@@ -88,7 +91,7 @@ export default function Sync() {
         message="同步是「复制」，不会删除项目文件"
         description={
           <div className="text-[12px] leading-6">
-            项目目录里的 Agent / Skill 会先备份到
+            项目目录里的 Agent / Skill / Command 会先备份到
             <span className="ab-code mx-1">migrations/&lt;timestamp&gt;/</span>
             再复制到 AgentBoard 项目备份；项目目录中的原文件会保留，方便继续在项目里维护。
             当前项目同步后会自动执行 opencode reload。
@@ -103,7 +106,7 @@ export default function Sync() {
             image={Empty.PRESENTED_IMAGE_SIMPLE}
             description={
               <span className="text-[12px] text-muted">
-                点击「同步所有项目」扫描项目目录中的 Agent / Skill。
+                点击「同步所有项目」扫描项目目录中的 Agent / Skill / Command。
               </span>
             }
           />
@@ -111,7 +114,7 @@ export default function Sync() {
 
         {result && (
           <>
-            <div className="grid gap-4 border-b border-line p-5 sm:grid-cols-3">
+            <div className="grid gap-4 border-b border-line p-5 sm:grid-cols-4">
               <div>
                 <div className="mono-label text-[9px] text-muted">Projects</div>
                 <div className="mt-1 text-[20px] font-semibold">{result.projects.length}</div>
@@ -123,6 +126,10 @@ export default function Sync() {
               <div>
                 <div className="mono-label text-[9px] text-muted">Skills</div>
                 <div className="mt-1 text-[20px] font-semibold">{result.skills}</div>
+              </div>
+              <div>
+                <div className="mono-label text-[9px] text-muted">Commands</div>
+                <div className="mt-1 text-[20px] font-semibold">{result.commands}</div>
               </div>
             </div>
 
@@ -143,6 +150,9 @@ export default function Sync() {
                   </Tag>
                   <Tag variant="filled" color={project.skills ? 'green' : 'default'}>
                     Skill {project.skills}
+                  </Tag>
+                  <Tag variant="filled" color={project.commands ? 'green' : 'default'}>
+                    Command {project.commands}
                   </Tag>
                   {project.ok ? (
                     <Tag variant="filled" color="green" className="!m-0">

@@ -587,3 +587,45 @@ export interface KbOcrResult {
   };
   markdown: string;
 }
+
+export type PromptKind = 'snippet' | 'command';
+
+export interface PromptEntry {
+  id: string;
+  projectId: string;
+  scope: Scope;
+  kind: PromptKind;
+  commandId: string;
+  title: string;
+  description: string;
+  tags: string;
+  variables: string[];
+  tokens: number;
+  createdAt: string;
+  updatedAt: string;
+  body?: string;
+  meta?: { agent?: string; model?: string; subagent?: boolean };
+  markdown?: string;
+  targetPath?: string | null;
+}
+
+export interface PromptVersion {
+  id: number;
+  body: string;
+  description: string;
+  hash: string;
+  note: string;
+  createdAt: string;
+}
+
+export interface PromptPayload {
+  scope: Scope;
+  projectId?: string | null;
+  kind: PromptKind;
+  commandId?: string | null;
+  title: string;
+  description: string;
+  body: string;
+  tags: string;
+  meta?: { agent?: string; model?: string; subagent?: boolean };
+}

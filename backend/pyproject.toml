@@ -22,6 +22,10 @@ dev = ["pytest>=8.3.0", "ruff>=0.7.0", "pyinstaller>=6.10.0"]
 [project.scripts]
 agentboard = "agentboard.main:cli"
 agentboard-mcp = "agentboard.mcp_kb:main"
+agentboard-test-mcp = "agentboard.mcp_test:main"
+agentboard-impact-mcp = "agentboard.mcp_impact:main"
+agentboard-checks-mcp = "agentboard.mcp_checks:main"
+agentboard-browser-mcp = "agentboard.mcp_browser:main"
 
 [build-system]
 requires = ["hatchling"]

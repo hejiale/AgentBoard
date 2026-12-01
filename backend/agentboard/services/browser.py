@@ -337,6 +337,9 @@ class BrowserManager:
                 "screenshot": shot,
             }
 
+    def events(self) -> list[dict[str, Any]]:
+        return list(self._events)
+
     async def snapshot(self, full_page: bool = True) -> dict[str, Any]:
         if self._scan_task is not None and not self._scan_task.done():
             raise BrowserError("自动巡检正在进行，请先停止巡检")

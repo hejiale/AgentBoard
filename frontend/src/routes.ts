@@ -4,6 +4,7 @@ export type RouteKey =
   | 'sync'
   | 'agents'
   | 'skills'
+  | 'prompts'
   | 'browser'
   | 'tests'
   | 'knowledge'

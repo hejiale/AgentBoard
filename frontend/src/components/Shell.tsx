@@ -8,6 +8,7 @@ import {
   FolderOpenOutlined,
   HistoryOutlined,
   MedicineBoxOutlined,
+  MessageOutlined,
   ReloadOutlined,
   RobotOutlined,
   SettingOutlined,
@@ -24,6 +25,7 @@ import Skills from '../pages/Skills';
 import BrowserLab from '../pages/BrowserLab';
 import TestCases from '../pages/TestCases';
 import Knowledge from '../pages/Knowledge';
+import Prompts from '../pages/Prompts';
 import Doctor from '../pages/Doctor';
 import History from '../pages/History';
 import SettingsDrawer from './SettingsDrawer';
@@ -34,6 +36,7 @@ const ROUTES: Record<RouteKey, { label: string; hint: string; sub: string }> = {
   sync: { label: '同步', hint: 'PROJECT SYNC', sub: '把项目内 Agent / Skill 同步到项目备份' },
   agents: { label: 'Agents', hint: 'MARKDOWN', sub: '生成、编辑并校验 Agent 文件' },
   skills: { label: 'Skills', hint: 'SKILL.MD', sub: '全局与项目级 Skill' },
+  prompts: { label: 'Prompts', hint: 'SNIPPETS · COMMANDS', sub: '提示词片段、命令与版本' },
   browser: { label: '调试台', hint: 'EDGE · CDP', sub: '自动登录并巡检页面，接口报错才截图' },
   tests: { label: '测试用例', hint: 'TEST CASES', sub: '按项目维护用例与执行流程' },
   knowledge: { label: '知识库', hint: 'KB · SQLITE', sub: '执行记录、错误签名与检索测试台' },
@@ -47,6 +50,7 @@ const NAV: { key: RouteKey; icon: ReactNode }[] = [
   { key: 'sync', icon: <SyncOutlined /> },
   { key: 'agents', icon: <RobotOutlined /> },
   { key: 'skills', icon: <FileTextOutlined /> },
+  { key: 'prompts', icon: <MessageOutlined /> },
   { key: 'tests', icon: <ExperimentOutlined /> },
   { key: 'knowledge', icon: <BookOutlined /> },
   { key: 'history', icon: <HistoryOutlined /> },
@@ -99,6 +103,8 @@ export default function Shell({ session, onSessionRefresh }: Props) {
         return <Agents session={session} createSignal={createSignal} />;
       case 'skills':
         return <Skills session={session} />;
+      case 'prompts':
+        return <Prompts session={session} />;
       case 'browser':
         return <BrowserLab session={session} />;
       case 'tests':

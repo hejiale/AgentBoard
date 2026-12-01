@@ -6,14 +6,16 @@
 
 已实现：
 
-- 多项目目录、项目级 Agent / Skill 备份与切换同步；
+- 多项目目录、项目级 Agent / Skill / Command 备份与切换同步；
 - Agent / Skill 新建、编辑、AI 生成、远程导入、校验与回滚；
+- Prompt 片段与 OpenCode 命令：变量、版本历史、命令 frontmatter、保存后写命令目录并 reload；
 - Edge + CDP 浏览器调试台；
 - 测试用例与步骤执行，步骤 / console / network / 截图写入 SQLite；
 - 本地知识库：执行卡、错误签名、排查记录、FTS5 检索；
 - 项目接口 → 调用页面 / 路由索引；
 - 截图 OCR / curl 文本 → 接口 → 页面 → 诊断；
-- OpenCode MCP `ab-kb`、全局 `api-doctor` Agent、自动触发插件。
+- MCP：`ab-kb`、`ab-test`、`ab-impact`、`ab-checks`、`ab-browser`；
+- 全局 `api-doctor` Agent、自动触发插件。
 
 暂未实现：向量检索、Pack 导入导出、模型配置、Dev Cockpit、影响图、完整 MCP 管理界面、市场搜索与版本更新。见 [后续规划](#13-后续规划)。
 
@@ -72,16 +74,18 @@ dist-client\AgentBoard\AgentBoard.exe
 |---|---|---|
 | 概览 | 已实现 | OpenCode / 项目 / Agent / Skill / 备份 / Doctor 摘要 |
 | 项目 | 已实现 | 多项目增删改、当前项目、切换后自动 reload |
-| 同步 | 已实现 | 扫描项目内 Agent / Skill，备份后同步到 AgentBoard 项目副本 |
+| 同步 | 已实现 | 扫描项目内 Agent / Skill / Command，备份后同步到 AgentBoard 项目副本 |
 | Agents | 已实现 | 全局 / 项目级、权限、模型、Skill 关联、预览 / 保存 / 删除 |
 | Skills | 已实现 | 新建、AI 生成、远程导入、编辑、删除、中文描述 |
+| Prompts | 已实现 | 提示词片段、OpenCode 命令、变量、版本历史、命令目录写入 |
 | 调试台 | 已实现 | Edge CDP、自动登录、同源页面巡检、接口报错截图 |
 | 测试用例 | 已实现 | 步骤 DSL、AI 细化、立即执行、执行记录与截图 |
 | 知识库 | 已实现 | 执行经验、错误签名、备注、FTS5 检索、接口索引 |
 | 截图排障 | 已实现 | OpenCode 插件自动 OCR / 反查 / 保存；`api-doctor` Agent |
+| MCP | 已实现 | `ab-kb` / `ab-test` / `ab-impact` / `ab-checks` / `ab-browser` |
 | 历史 | 已实现 | 备份列表、一键回滚 |
 | 环境体检 | 已实现 | OpenCode、配置目录、项目目录、Node / pnpm、Playwright |
-| 运行 / 自测 / 影响 / 市场 / Packs | 规划 | 见后续规划 |
+| 运行闭环 / 市场 / Packs | 规划 | 见后续规划 |
 
 ---
 
@@ -92,13 +96,14 @@ dist-client\AgentBoard\AgentBoard.exe
 ```text
 D:\AgentBoardData\projects\<projectId>\agents\
 D:\AgentBoardData\projects\<projectId>\skills\
+D:\AgentBoardData\projects\<projectId>\commands\
 ```
 
 默认数据目录为 `D:\AgentBoardData`（`scripts/*.ps1`）；直接运行后端时使用 `AGENTBOARD_HOME`，未设置时回退到 `%LOCALAPPDATA%\AgentBoard`。
 
 语义：
 
-- 项目级 Agent / Skill 的**主副本**在 AgentBoard，不写入项目目录；
+- 项目级 Agent / Skill / Command 的**主副本**在 AgentBoard，不写入项目目录；
 - 当前项目激活时，把该项目副本复制到 `~/.config/opencode`；
 - 切换项目时移除上一个项目的副本；被覆盖的同名全局文件会备份，切走时恢复；
 - 项目目录只用于标识、`opencode` cwd 和同步来源，删除项目目录不会丢失 AgentBoard 备份；
@@ -110,6 +115,8 @@ D:\AgentBoardData\projects\<projectId>\skills\
 <project>/.opencode/agents/**/*.md
 <project>/skills/**/SKILL.md
 <project>/.opencode/skills/**/SKILL.md
+<project>/.opencode/commands/**/*.md
+<project>/commands/**/*.md
 ```
 
 备份后复制到 AgentBoard 项目副本。项目内原文件保留。
@@ -138,6 +145,33 @@ D:\AgentBoardData\projects\<projectId>\skills\
 - 编辑、删除、中文描述 `description_zh`；
 - 路径与来源、hash、备份；
 - 切换项目时同步当前项目副本到全局。
+
+---
+
+## 3.1 Prompts（片段与命令）
+
+- 全局 / 项目级 Prompt，两类：
+  - `snippet`：可复用提示词片段，支持 `{{variable}}`；
+  - `command`：写入 OpenCode 命令目录的 Markdown 模板，对应 `/command-id`；
+- 命令 frontmatter 支持 `description / agent / model / subagent`，正文就是 prompt 模板（可用 `$ARGUMENTS`）；
+- 自动提取 `{{variable}}`、估算 tokens、保存版本历史并支持恢复；
+- 命令 ID 创建后不可修改；作用域 / 项目也不能在创建后移动；
+- 保存命令时：
+  - 全局命令 → `~/.config/opencode/commands/<id>.md`；
+  - 项目命令 → `D:\AgentBoardData\projects\<id>\commands\<id>.md`，当前项目激活时覆盖到全局；
+  - 写入前备份，写入后 `opencode reload`，失败自动回滚；
+- 删除命令会同时删除 OpenCode 命令文件；
+- API：
+```text
+GET    /api/prompts               ?scope&projectId&kind&keyword
+POST   /api/prompts
+GET    /api/prompts/{id}
+PUT    /api/prompts/{id}
+DELETE /api/prompts/{id}
+GET    /api/prompts/{id}/versions
+POST   /api/prompts/{id}/versions/{versionId}/restore
+POST   /api/prompts/{id}/apply
+```
 
 ---
 
@@ -401,6 +435,50 @@ opencode mcp list   # ✓ ab-kb connected
 | `kb_ocr_text` | 文本诊断 |
 | `kb_save_note` | 保存排查记录（写操作） |
 
+### 7.6 其他 MCP
+
+所有服务通过 stdio 启动，包装器在 `scripts\agentboard-*-mcp.cmd`；统一前缀 `ab-*`。
+
+| 服务 | 工具 | 副作用 |
+|---|---|---|
+| `ab-test` | `test_list_cases` / `test_get_case` / `test_list_runs` / `test_get_run` / `test_latest_run` / `test_start_run` / `test_wait_run` / `test_stop_run` | 启动真实 Edge、执行用例 |
+| `ab-impact` | `impact_api` / `impact_page` / `impact_service` / `impact_test` / `impact_run` / `impact_search` | 只读 |
+| `ab-checks` | `checks_list` / `checks_run` | 执行 `package.json` 中已有脚本 |
+| `ab-browser` | `browser_status` / `browser_open` / `browser_snapshot` / `browser_events` / `browser_close` | 打开共享 Edge、截图 |
+
+配置示例：
+
+```jsonc
+{
+  "mcp": {
+    "servers": {
+      "ab-test": {
+        "type": "local",
+        "command": ["D:\\AgentBoard\\scripts\\agentboard-test-mcp.cmd"],
+        "environment": { "AGENTBOARD_HOME": "D:\\AgentBoardData" }
+      },
+      "ab-impact": {
+        "type": "local",
+        "command": ["D:\\AgentBoard\\scripts\\agentboard-impact-mcp.cmd"],
+        "environment": { "AGENTBOARD_HOME": "D:\\AgentBoardData" }
+      },
+      "ab-checks": {
+        "type": "local",
+        "command": ["D:\\AgentBoard\\scripts\\agentboard-checks-mcp.cmd"],
+        "environment": { "AGENTBOARD_HOME": "D:\\AgentBoardData" }
+      },
+      "ab-browser": {
+        "type": "local",
+        "command": ["D:\\AgentBoard\\scripts\\agentboard-browser-mcp.cmd"],
+        "environment": { "AGENTBOARD_HOME": "D:\\AgentBoardData" }
+      }
+    }
+  }
+}
+```
+
+`ab-checks` 只接受 `package.json` 中的脚本名，不接受任意 shell 命令；`checks_run` 默认超时 180 秒、最长 600 秒。
+
 ---
 
 ## 8. OpenCode 集成契约
@@ -411,6 +489,7 @@ opencode mcp list   # ✓ ab-kb connected
 |---|---|---|
 | Agent | `~/.config/opencode/agents/<id>.md` | `opencode debug agents` |
 | Skill | `~/.config/opencode/skills/<id>/SKILL.md` | `opencode reload` |
+| Command | `~/.config/opencode/commands/<id>.md` | `opencode reload` |
 | MCP | `~/.config/opencode/opencode.jsonc` → `mcp.servers` | `opencode mcp list` |
 | 项目级 | AgentBoard `projects/<id>/` 备份 | 切换项目时复制到全局 |
 
@@ -428,7 +507,7 @@ V2 字段约定：
 备份 → 临时文件 → os.replace → opencode reload → 校验 → 失败回滚
 ```
 
-MCP 服务统一使用 `ab-*` 前缀；当前：`ab-kb`。
+MCP 服务统一使用 `ab-*` 前缀；当前：`ab-kb`、`ab-test`、`ab-impact`、`ab-checks`、`ab-browser`。
 
 ---
 
@@ -443,10 +522,17 @@ AgentBoard/
 │  │  ├─ config.py              # 数据目录、token、项目注册
 │  │  ├─ schemas.py
 │  │  ├─ mcp_kb.py              # ab-kb MCP（stdio）
-│  │  ├─ api/                   # system / projects / agents / history / browser / tests / kb / api-index / ocr
+│  │  ├─ mcp_test.py            # ab-test MCP
+│  │  ├─ mcp_impact.py          # ab-impact MCP
+│  │  ├─ mcp_checks.py          # ab-checks MCP
+│  │  ├─ mcp_browser.py         # ab-browser MCP
+│  │  ├─ api/                   # system / projects / agents / prompts / history / browser / tests / kb / api-index / ocr
 │  │  ├─ services/
-│  │  │  ├─ opencode.py         # 路径发现、项目 Agent / Skill、reload、校验
+│  │  │  ├─ opencode.py         # 路径发现、项目 Agent / Skill / Command、reload、校验
 │  │  │  ├─ skills.py
+│  │  │  ├─ prompts.py          # Prompt 片段 / 命令 / 版本
+│  │  │  ├─ impact.py           # 影响面分析
+│  │  │  ├─ checks.py           # package.json 检查
 │  │  │  ├─ backup.py
 │  │  │  ├─ browser.py
 │  │  │  ├─ test_cases.py
@@ -457,7 +543,7 @@ AgentBoard/
 │  │  │  ├─ ocr.py / ocr_worker.py
 │  │  │  └─ frontmatter.py
 │  │  └─ assets/agentboard.ico
-│  ├─ tests/                    # pytest（69 个）
+│  ├─ tests/                    # pytest（76 个）
 │  └─ pyproject.toml
 ├─ frontend/
 │  └─ src/                      # React 19 + Vite 8 + antd 6 + Tailwind 3
@@ -470,7 +556,11 @@ AgentBoard/
 │  ├─ build-client.ps1          # 打包独立 Windows 客户端
 │  ├─ scan-api-index.cmd        # 用源码 venv 重扫接口索引（安全软件拦截时）
 │  ├─ api-diagnose.cmd
-│  └─ agentboard-mcp.cmd
+│  ├─ agentboard-mcp.cmd        # ab-kb
+│  ├─ agentboard-test-mcp.cmd   # ab-test
+│  ├─ agentboard-impact-mcp.cmd # ab-impact
+│  ├─ agentboard-checks-mcp.cmd # ab-checks
+│  └─ agentboard-browser-mcp.cmd # ab-browser
 └─ README.md
 ```
 
@@ -487,11 +577,12 @@ dist-client\AgentBoard\_internal\   # 前端静态文件、依赖、OCR 模型
 D:\AgentBoardData\
 ├─ projects/<projectId>/agents/   # 项目级 Agent 主副本
 ├─ projects/<projectId>/skills/   # 项目级 Skill 主副本
+├─ projects/<projectId>/commands/ # 项目级 Command 主副本
 ├─ project-overlay.json           # 当前项目复制到全局的清单
 ├─ overlay-backups/               # 被项目级同名文件覆盖的全局文件
 ├─ skill-backups/                 # Skill 删除前备份
-├─ migrations/                    # 旧项目内 Agent / Skill 迁移快照
-├─ backups/                       # Agent / Skill 写入前快照
+├─ migrations/                    # 旧项目内 Agent / Skill / Command 迁移快照
+├─ backups/                       # Agent / Skill / Command 写入前快照
 ├─ tests/<runId>/                 # 测试执行截图
 ├─ ocr/                           # 手工 OCR 上传截图
 ├─ logs/agentboard.log
@@ -509,7 +600,7 @@ D:\AgentBoardData\
 - Playwright（Edge 自动化）；
 - `rapidocr-onnxruntime`（本地 OCR，中文 + 英文）；
 - `opencv-python-headless`（OCR；打包客户端时直接加载 `cv2.pyd`，绕过 OpenCV config loader）；
-- `mcp>=2.3.0`（KB MCP）；
+- `mcp>=2.3.0`（`ab-*` MCP 服务）；
 - pywebview（可选 GUI）。
 
 设置页：
@@ -528,15 +619,17 @@ backend\.venv\Scripts\python.exe -m pytest -q
 pnpm --dir frontend build
 ```
 
-当前：**69 passed**，前端 `tsc -b && vite build` 通过。
+当前：**76 passed**，前端 `tsc -b && vite build` 通过。
 
 测试覆盖：
 
-- Agent / Skill 写入、校验、回滚、项目切换；
+- Agent / Skill / Command 写入、校验、回滚、项目切换；
+- Prompt CRUD、变量、版本恢复、命令 frontmatter；
 - 项目 overlay / 全局冲突恢复；
 - 测试用例 CRUD、执行记录、截图；
 - 知识库入库、检索、错误签名、备注；
-- 接口索引扫描、网关前缀、store action；
+- 接口索引扫描、网关前缀、store action、页面反查；
+- 影响面路径提取、package.json 检查识别；
 - OCR 文本解析、curl、保存记录。
 
 ---
@@ -551,7 +644,10 @@ pnpm --dir frontend build
 - 只有明确 `Status Code` / `HTTP 500` / `StatusCode:5oo` 才提取状态码，不会从 hex / 时间戳猜；
 - Agent 代码修复默认 `edit: ask`，不会静默修改；
 - 原始日志仍可能包含敏感字段；KB 入库时脱敏，但原始 `test_run_events` 保留原文；
-- 部分安全软件 / DLP 会对未签名 exe 返回加密的源码内容，导致打包客户端扫描接口索引时只看到 0 个页面；客户端会保留旧索引，可把 exe 加入白名单，或用 `scripts\scan-api-index.cmd` 重扫。
+- 部分安全软件 / DLP 会对未签名 exe 返回加密的源码内容，导致打包客户端扫描接口索引时只看到 0 个页面；客户端会保留旧索引，可把 exe 加入白名单，或用 `scripts\scan-api-index.cmd` 重扫；
+- `ab-impact` 也是基于接口索引和文本匹配的启发式分析；动态 URL、未登记用例或未映射页面可能漏报；
+- `ab-checks` 只执行 `package.json` 中已有的 `lint / typecheck / type-check / build / test`，不会执行任意命令；
+- `ab-browser` 与桌面客户端共用 CDP 端口和 Edge profile，同一时间只应有一个浏览器操作方；`ab-test` 同一时间只允许一个 run。
 
 ---
 
@@ -573,6 +669,7 @@ pnpm --dir frontend build
 - 密码 / 密钥不写入前端日志；
 - 测试用例密码使用 Windows DPAPI；
 - KB 入库前脱敏 JWT / token / password / cookie；
-- Agent / Skill 写入前备份，失败回滚；
-- MCP 默认只读，仅 `kb_save_note` 允许写排查记录；
+- Agent / Skill / Command 写入前备份，失败回滚；
+- `ab-kb` / `ab-impact` 只读；`ab-kb` 仅 `kb_save_note` 允许写排查记录；
+- `ab-test` 会执行真实用例，`ab-checks` 会执行项目脚本，`ab-browser` 会打开真实页面；调用前确认副作用；
 - 截图 OCR 默认本地完成，不上传图片。
