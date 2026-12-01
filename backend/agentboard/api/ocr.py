@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import logging
 import uuid
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,8 @@ from agentboard.services.knowledge import KnowledgeStore
 from agentboard.services.ocr import OcrUnavailable
 
 router = APIRouter(prefix="/kb/ocr", tags=["knowledge"])
+
+log = logging.getLogger("agentboard.ocr_api")
 
 MAX_IMAGE_BYTES = 15 * 1024 * 1024
 ALLOWED_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
@@ -96,6 +99,9 @@ def diagnose(
         return diagnose_image(path, project_id, settings, knowledge, api_index)
     except OcrUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception:
+        log.exception("OCR diagnose failed")
+        raise
 
 
 @router.post("/save")

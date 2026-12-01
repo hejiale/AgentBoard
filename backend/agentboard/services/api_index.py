@@ -436,6 +436,32 @@ class ApiIndexStore:
                 )
             raise
 
+        with self._lock, self._db() as connection:
+            existing_edges = connection.execute(
+                "SELECT COUNT(*) FROM kb_api_pages WHERE project_id = ?",
+                (project_id,),
+            ).fetchone()[0]
+        if (
+            existing_edges > 0
+            and not result["edges"]
+            and result["stats"].get("pageFiles", 0) > 0
+        ):
+            message = (
+                "接口索引没有解析到任何页面关联，但已有旧索引；已保留旧索引。"
+                "源码可能被安全软件加密 / 拦截，请把客户端加入白名单，"
+                "或使用 backend venv 的 python 运行 api-index-scan。"
+            )
+            with self._lock, self._db() as connection:
+                connection.execute(
+                    """
+                    UPDATE kb_api_scan_runs SET status = 'error', error = ?,
+                        finished_at = ?
+                    WHERE id = ?
+                    """,
+                    (message, _now(), run_id),
+                )
+            raise ValueError(message)
+
         duration_ms = int((time.perf_counter() - started) * 1000)
         with self._lock, self._db() as connection:
             connection.execute(

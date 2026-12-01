@@ -33,8 +33,11 @@ pnpm --dir frontend install
 # 开发模式：后端 :8787 + Vite :5199，并自动用 Edge 打开
 .\scripts\dev.ps1
 
-# 只构建
+# 只构建前端
 .\scripts\build.ps1
+
+# 打包独立 Windows 客户端（一次构建，之后双击 exe）
+.\scripts\build-client.ps1
 ```
 
 默认数据目录：`D:\AgentBoardData`，可用 `AGENTBOARD_HOME` 覆盖。
@@ -46,6 +49,20 @@ backend\.venv\Scripts\python.exe -m pytest -q
 # 前端构建
 pnpm --dir frontend build
 ```
+
+### 独立客户端
+
+```text
+dist-client\AgentBoard\AgentBoard.exe
+```
+
+- 整个 `dist-client\AgentBoard\` 目录一起拷贝，不要只拷 exe；
+- 双击 exe 启动，不需要 Python / Node / 源码目录；
+- 默认使用已有的 `D:\AgentBoardData`，也可设置 `AGENTBOARD_HOME`；
+- 构建包含 Playwright + RapidOCR，目录约 400MB；
+- 代码更新后重新运行一次 `build-client.ps1`；日常使用只需运行 exe；
+- 重新构建前先关闭正在运行的客户端，避免 DLL 被占用；
+- Agent / Skill / reload 相关功能仍调用本机 `opencode` CLI。
 
 ---
 
@@ -274,6 +291,13 @@ GET  /api/kb/api-index/search     ?projectId&q&method&withPages&limit
 GET  /api/kb/api-index/stats      ?projectId
 ```
 
+> 如果打包客户端的接口索引显示「有接口但 0 个页面」，而之前本地编译时有数据：常见原因是安全软件 / DLP 对未签名 exe 返回加密的源码内容。客户端检测到「有页面文件但 0 关联」时会**拒绝覆盖旧索引**，自动扫描失败只会在接口索引页显示提示，不再弹错误 toast。解决方式：
+> - 把 `AgentBoard.exe` 加入安全软件白名单；或
+> - 用源码 venv 重新扫描：
+>   ```powershell
+>   .\scripts\scan-api-index.cmd --project p-fe6beebd
+>   ```
+
 ---
 
 ## 7. 截图 OCR 与 api-doctor
@@ -439,12 +463,22 @@ AgentBoard/
 │  └─ src/                      # React 19 + Vite 8 + antd 6 + Tailwind 3
 ├─ integrations/
 │  └─ opencode-api-doctor/      # OpenCode 插件：截图/curl 自动触发 api-doctor
+├─ packaging/                   # PyInstaller 入口与构建脚本
 ├─ scripts/
 │  ├─ client.ps1 / client.bat
 │  ├─ dev.ps1 / build.ps1
+│  ├─ build-client.ps1          # 打包独立 Windows 客户端
+│  ├─ scan-api-index.cmd        # 用源码 venv 重扫接口索引（安全软件拦截时）
 │  ├─ api-diagnose.cmd
 │  └─ agentboard-mcp.cmd
 └─ README.md
+```
+
+独立客户端输出：
+
+```text
+dist-client\AgentBoard\AgentBoard.exe
+dist-client\AgentBoard\_internal\   # 前端静态文件、依赖、OCR 模型
 ```
 
 数据目录：
@@ -474,6 +508,7 @@ D:\AgentBoardData\
 - FastAPI / Uvicorn / Pydantic / httpx / PyYAML；
 - Playwright（Edge 自动化）；
 - `rapidocr-onnxruntime`（本地 OCR，中文 + 英文）；
+- `opencv-python-headless`（OCR；打包客户端时直接加载 `cv2.pyd`，绕过 OpenCV config loader）；
 - `mcp>=2.3.0`（KB MCP）；
 - pywebview（可选 GUI）。
 
@@ -515,7 +550,8 @@ pnpm --dir frontend build
 - OCR 对 `0/O`、`5/S` 做了状态码归一化，但路径字符仍需基本清晰；
 - 只有明确 `Status Code` / `HTTP 500` / `StatusCode:5oo` 才提取状态码，不会从 hex / 时间戳猜；
 - Agent 代码修复默认 `edit: ask`，不会静默修改；
-- 原始日志仍可能包含敏感字段；KB 入库时脱敏，但原始 `test_run_events` 保留原文。
+- 原始日志仍可能包含敏感字段；KB 入库时脱敏，但原始 `test_run_events` 保留原文；
+- 部分安全软件 / DLP 会对未签名 exe 返回加密的源码内容，导致打包客户端扫描接口索引时只看到 0 个页面；客户端会保留旧索引，可把 exe 加入白名单，或用 `scripts\scan-api-index.cmd` 重扫。
 
 ---
 

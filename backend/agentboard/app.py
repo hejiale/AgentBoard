@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -49,6 +50,16 @@ def _static_dir() -> Path:
     override = os.environ.get("AGENTBOARD_STATIC")
     if override:
         return Path(override).expanduser().resolve()
+    if getattr(sys, "frozen", False):
+        bases = [
+            Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent)),
+            Path(sys.executable).parent,
+        ]
+        for base in bases:
+            for relative in (Path("frontend") / "dist", Path("dist")):
+                candidate = base / relative
+                if candidate.is_dir():
+                    return candidate
     return _repo_root() / "frontend" / "dist"
 
 

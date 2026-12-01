@@ -247,6 +247,7 @@ export default function Knowledge({ session }: Props) {
   const [apiMethod, setApiMethod] = useState('all');
   const [apiLoading, setApiLoading] = useState(false);
   const [apiScanning, setApiScanning] = useState(false);
+  const [apiError, setApiError] = useState('');
   const [apiConfigOpen, setApiConfigOpen] = useState(false);
   const [apiForm] = Form.useForm();
   const autoScanRef = useRef<Set<string>>(new Set());
@@ -333,18 +334,19 @@ export default function Knowledge({ session }: Props) {
       .finally(() => setApiLoading(false));
   };
 
-  const scanApi = async (projectId = projectFilter) => {
+  const scanApi = async (projectId = projectFilter, auto = false) => {
     if (projectId === 'all') {
       message.warning('请先选择一个项目');
       return;
     }
     setApiScanning(true);
+    setApiError('');
     try {
       const data = await postJson<{
         ok: boolean;
         stats: { endpoints: number; mappedEndpoints: number; edges: number; pages: number };
       }>('/kb/api-index/scan', { projectId });
-      if (data.ok) {
+      if (data.ok && !auto) {
         message.success(
           `接口索引扫描完成：${data.stats.mappedEndpoints} 个接口有调用页面，${data.stats.edges} 条关联`,
         );
@@ -352,7 +354,15 @@ export default function Knowledge({ session }: Props) {
       await fetchApiConfig(projectId);
       await searchApi(projectId);
     } catch (err) {
-      message.error((err as Error).message);
+      const text = (err as Error).message;
+      if (text.includes('接口索引没有解析到任何页面关联')) {
+        // Known DLP / endpoint-security case: the packaged exe cannot read
+        // source files. Keep the old index and do not surface a scary error.
+        console.warn('[AgentBoard] API index scan skipped:', text);
+      } else {
+        setApiError(text);
+        if (!auto) message.error(text);
+      }
     } finally {
       setApiScanning(false);
     }
@@ -367,13 +377,15 @@ export default function Knowledge({ session }: Props) {
       const last = data.stats.lastRun;
       const stale =
         !last || Date.now() - new Date(last.startedAt).getTime() > 10 * 60 * 1000;
+      const blocked = last?.status === 'error';
       if (
         data.config.autoScan &&
         stale &&
+        !blocked &&
         !autoScanRef.current.has(projectId)
       ) {
         autoScanRef.current.add(projectId);
-        await scanApi(projectId);
+        await scanApi(projectId, true);
       }
     } catch (err) {
       message.error((err as Error).message);
@@ -923,6 +935,17 @@ export default function Knowledge({ session }: Props) {
                       {apiConfig?.autoScan ? ' · 自动扫描已开启' : ' · 自动扫描已关闭'}
                     </span>
                   </div>
+
+                  {apiError && (
+                    <Alert
+                      type="warning"
+                      showIcon
+                      closable
+                      onClose={() => setApiError('')}
+                      message="接口索引未更新"
+                      description={apiError}
+                    />
+                  )}
 
                   {apiScanning && (
                     <Alert

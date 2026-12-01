@@ -31,10 +31,11 @@ def _setup_logging(settings: Settings) -> None:
         encoding="utf-8",
     )
     file_handler.setFormatter(formatter)
-    stream_handler = logging.StreamHandler(sys.stderr)
-    stream_handler.setFormatter(formatter)
     root.addHandler(file_handler)
-    root.addHandler(stream_handler)
+    if sys.stderr is not None:
+        stream_handler = logging.StreamHandler(sys.stderr)
+        stream_handler.setFormatter(formatter)
+        root.addHandler(stream_handler)
 
 
 def _port_available(host: str, port: int) -> bool:
@@ -219,6 +220,36 @@ def run_api_diagnose(args: argparse.Namespace) -> None:
             print(f"\n---\n已保存到知识库：{note['documentId']}")
 
 
+def run_api_index_scan(args: argparse.Namespace) -> None:
+    """Re-scan API index with the source venv Python.
+
+    Useful when a packaged client is blocked by endpoint-security software that
+    returns encrypted source bytes to unknown executables.
+    """
+
+    import json
+
+    from agentboard.services.api_diagnose import resolve_project
+    from agentboard.services.api_index import ApiIndexStore
+
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.stderr.reconfigure(encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+    settings = Settings()
+    try:
+        project = resolve_project(settings, args.project, args.project_path)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    store = ApiIndexStore(settings)
+    try:
+        result = store.scan(str(project["id"]))
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
 def cli() -> None:
     parser = argparse.ArgumentParser(prog="agentboard", description="AgentBoard local workbench")
     sub = parser.add_subparsers(dest="command")
@@ -237,11 +268,17 @@ def cli() -> None:
     diagnose.add_argument("--save", action="store_true")
     diagnose.add_argument("--title", default="截图排查")
     diagnose.add_argument("--json", action="store_true")
+    api_scan = sub.add_parser("api-index-scan")
+    api_scan.add_argument("--project", default="")
+    api_scan.add_argument("--project-path", default="")
     args = parser.parse_args()
 
     command = args.command or "gui"
     if command == "api-diagnose":
         run_api_diagnose(args)
+        return
+    if command == "api-index-scan":
+        run_api_index_scan(args)
         return
     host = getattr(args, "host", "127.0.0.1")
     preferred = getattr(args, "port", DEFAULT_PORT)

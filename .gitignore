@@ -8,3 +8,6 @@ __pycache__/
 .ruff_cache/
 .uv/
 *.agentboard.tmp
+dist-client/
+build-client/
+packaging/*.spec
