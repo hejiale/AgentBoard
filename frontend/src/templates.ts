@@ -60,7 +60,7 @@ export const AGENT_TEMPLATES: AgentTemplate[] = [
 3. 用 kb_search / kb_run / kb_similar_failures / kb_known_fix 查历史证据。
 4. 输出：现象（接口、状态码、页面/路由）、最可能根因（按概率排序）、证据（run/step、页面文件、错误签名）、建议修复、验证方式。
 5. 根据错误信息做最小必要修复：改动前说明原因；不要修改生成文件；改完运行相关 lint / type-check / 用例。
-6. 诊断或修复完成后，调用 \`ab-kb_kb_save_note\` 把 Markdown 报告保存到知识库；有相似 run 时传 runId。
+6. 诊断或修复完成后，最终 Markdown 报告会由 api-doctor 插件在本轮结束后自动保存到知识库；不要重复调用 \`ab-kb_kb_save_note\`，除非插件未启用或用户明确要求手动保存。
 7. 没有证据时明确说「无法确认」，不要编造。
 
 约束：

@@ -599,6 +599,32 @@ screenshot
 - 类型：根因 / 修复方式 / 备注；
 - 内容会写入 `kb_annotations`，并进入检索。
 
+#### 哪些操作会写知识库
+
+这是最容易误解的地方：**“查询”本身通常不写知识库，只有明确保存或自动入库才写。**
+
+| 操作 | 是否写入 | 写什么 |
+|---|---|---|
+| 测试用例执行结束 | 自动 | 用例卡、执行卡、错误签名 |
+| 知识库「同步」/「重建索引」 | 是 | 从 `test_cases` / `test_runs` / `kb_annotations` 重新生成 |
+| 知识库页面「检索」 | 否 | 只读 |
+| 知识库页面「接口索引」查询 | 否 | 只读 |
+| Browser Lab 巡检 | 否 | 只写报告和截图文件，不写知识库 |
+| OpenCode 里贴截图 / curl，插件触发 | 有足够信号时自动 | 一条预检报告；不保存图片本身 |
+| api-doctor 本轮执行结束（插件） | 自动 | 最终排查结论；有相似 run 时挂到该 run 下 |
+| OpenCode 里执行 `/ab-save` | 是 | 当前会话最后一条助手回复 |
+| `ab-kb` 的 `kb_ocr_screenshot` / `kb_ocr_text` / `kb_search` / `kb_api_lookup` | 否 | 只读 |
+| `ab-kb` 的 `kb_save_note` | 是 | 文字排查记录 |
+| CLI `api-diagnose --save` | 有足够信号时 | 文字排查记录；不带 `--save` 不写 |
+| 知识库文档里「添加排查记录」 | 是 | `kb_annotations` + 检索文档 |
+
+补充：
+
+- 知识库**不保存图片二进制**。测试执行卡里的“截图与产物”只记录文件名、大小和类型；Browser Lab 的截图连索引都不会进。
+- 插件保存的排查记录如果有相似执行记录，会挂到那条 run 下；没有相似 run 时，会生成一条独立的「截图排查」文档。
+- 预检报告只有在匹配到接口、错误签名、相似执行记录或明确状态码时才自动保存；纯聊天或无法识别的文本不会写。
+- 插件会先保存一份预检报告，执行结束后再保存最终结论；最终结论才是根因 / 修复的主要载体。修复确认后，仍建议手动补充一条根因 / 修复记录。
+
 ### 2.11 第 11 步：在 OpenCode 里完成排障闭环
 
 这是 AgentBoard 区别于普通测试工具的核心。
@@ -617,7 +643,7 @@ screenshot
 3. 处理网关前缀、`--data-raw` → POST；
 4. 反查接口索引，得到页面文件和路由；
 5. 查知识库相似失败、错误签名、已知修复；
-6. 有足够信号时自动保存排查记录；
+6. 有足够信号时自动保存预检报告；
 7. 把预检结果注入当前 prompt；
 8. 切换当前会话到 `api-doctor` Agent。
 
@@ -627,8 +653,17 @@ screenshot
 
 ```text
 读预检结果 → 打开页面源码 → 确认调用链 → 给出根因假设
-  → 按 edit: ask 做最小修复 → 运行相关检查 → 保存报告
+  → 按 edit: ask 做最小修复 → 运行相关检查 → 插件保存最终报告
 ```
+
+本轮执行结束后，插件会自动把**最终助手回复**写入知识库：
+
+- 预检找到相似 run 时，最终结论挂到该 run 下；
+- 没有相似 run 时，生成一条独立的排查记录；
+- 最终结论不足 80 字、不像完整排查结论、和预检内容重复、或同一会话已保存过时会跳过；
+- 如果自动保存没触发，可以在 OpenCode 里执行 `/ab-save` 手动保存当前会话最后一条回复。
+
+插件代码更新后，重启 OpenCode 服务或新开一个会话再验证；`opencode reload` 主要重载配置和 Agent 文件。
 
 结论必须引用 `run:<id>#step-<n>` 或页面文件；没有证据时明确说“无法确认”。
 
@@ -833,8 +868,12 @@ D:\AgentBoard\scripts\api-diagnose.cmd --text "POST /developApp/createApp 500" -
 # 指定项目
 D:\AgentBoard\scripts\api-diagnose.cmd --text "..." --project p-ca60d5d6
 
-# 诊断并保存排查记录（插件使用）
+# 诊断并保存预检报告（插件使用）
 D:\AgentBoard\scripts\api-diagnose.cmd --text "..." --save --json
+
+# 直接保存一份最终排查记录（插件自动保存最终结论时使用）
+backend\.venv\Scripts\python.exe -m agentboard save-note `
+  --file D:\path\final.md --project p-ca60d5d6 --json
 
 # 用源码 venv 重扫接口索引（打包客户端被安全软件拦截时）
 .\scripts\scan-api-index.cmd --project p-fe6beebd

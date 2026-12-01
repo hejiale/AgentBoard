@@ -1,6 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { execFile } from "node:child_process"
-import { appendFile, mkdtemp, writeFile } from "node:fs/promises"
+import { createHash } from "node:crypto"
+import { appendFile, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { promisify } from "node:util"
@@ -8,13 +9,21 @@ import { fileURLToPath } from "node:url"
 
 const execFileAsync = promisify(execFile)
 const PYTHON = "D:\\AgentBoard\\backend\\.venv\\Scripts\\python.exe"
-const HOME = "D:\\AgentBoardData"
-const LOG = "D:\\AgentBoardData\\logs\\opencode-api-doctor.log"
+const HOME = process.env.AGENTBOARD_HOME || "D:\\AgentBoardData"
+const LOG = join(HOME, "logs", "opencode-api-doctor.log")
+const MIN_FINAL_CHARS = 80
+const MAX_FINAL_CHARS = 40_000
 
 const API_TEXT =
-  /(?:^|\n)\s*curl\b|Request\s+URL\s*:|Status\s*Code\s*:|--data-raw|--data-binary|接口[^\n]{0,20}(?:报错|失败|异常|超时)|(?:GET|POST|PUT|PATCH|DELETE)\s+\/\S+[^\n]{0,40}(?:4\d\d|5\d\d|报错|失败|异常|超时)/i
+  /(?:^|\n)\s*curl\b|Request\s+URL\s*:|Status\s+Code\s*:|--data-raw|--data-binary|接口[^\n]{0,20}(?:报错|失败|异常|超时)|(?:GET|POST|PUT|PATCH|DELETE)\s+\/\S+[^\n]{0,40}(?:4\d\d|5\d\d|报错|失败|异常|超时)/i
 
 type PromptFile = { uri?: string; name?: string; description?: string }
+type PendingSession = {
+  directory: string
+  runId?: string
+  precheckHash?: string
+  savedHashes: Set<string>
+}
 
 async function log(message: string): Promise<void> {
   try {
@@ -89,6 +98,136 @@ async function diagnose(input: {
   }
 }
 
+function textPartsOf(message: any): string[] {
+  const parts = Array.isArray(message?.content)
+    ? message.content
+    : Array.isArray(message?.parts)
+      ? message.parts
+      : []
+  const content = parts.filter(Boolean)
+  const lastTool = content.reduce(
+    (index: number, part: any, current: number) => (part?.type === "tool" ? current : index),
+    -1,
+  )
+  const tail = lastTool >= 0 ? content.slice(lastTool + 1) : content
+  const collect = (items: any[]) =>
+    items
+      .filter((part: any) => part?.type === "text" && typeof part.text === "string")
+      .map((part: any) => String(part.text).trim())
+      .filter(Boolean)
+
+  const texts = collect(tail)
+  if (texts.length > 0) return texts
+
+  // A final message may end with a tool call; fall back to all visible text.
+  const allTexts = collect(content)
+  if (allTexts.length > 0) return allTexts
+
+  // Some message shapes flatten the final text instead of using content parts.
+  if (typeof message?.text === "string" && message.text.trim()) return [message.text.trim()]
+  return []
+}
+
+function extractFinalMarkdown(messages: any[]): string {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]
+    const role = message?.role ?? message?.type
+    if (role !== "assistant") continue
+    const text = textPartsOf(message).join("\n\n").trim()
+    if (text) return text
+  }
+  return ""
+}
+
+function titleOf(markdown: string): string {
+  const heading = markdown.match(/^#{1,3}\s+(.+)$/m)?.[1]?.trim()
+  return heading || "api-doctor 排查记录"
+}
+
+function hashOf(text: string): string {
+  return createHash("sha1").update(text).digest("hex")
+}
+
+function looksLikeFinding(markdown: string): boolean {
+  if (markdown.length < MIN_FINAL_CHARS) return false
+  const signals = [
+    "根因",
+    "修复",
+    "结论",
+    "证据",
+    "验证",
+    "建议",
+    "run:",
+    "页面",
+    "接口",
+    "错误",
+    "root cause",
+    "fix",
+    "evidence",
+    "verify",
+    "verification",
+    "suggestion",
+    "endpoint",
+    "page",
+    "error",
+  ]
+  const lower = markdown.toLowerCase()
+  return signals.filter((signal) => lower.includes(signal.toLowerCase())).length >= 2
+}
+
+function eventSessionID(event: any): string {
+  return String(
+    event?.data?.sessionID ??
+      event?.sessionID ??
+      event?.properties?.sessionID ??
+      event?.properties?.info?.sessionID ??
+      "",
+  )
+}
+
+async function saveFinalNote(input: {
+  markdown: string
+  directory: string
+  runId?: string
+}): Promise<any | undefined> {
+  const markdown = input.markdown.slice(0, MAX_FINAL_CHARS).trim()
+  if (!markdown) return undefined
+
+  const folder = await mkdtemp(join(tmpdir(), "agentboard-note-"))
+  const file = join(folder, "note.md")
+  await writeFile(file, markdown, "utf8")
+
+  const args = [
+    "-m",
+    "agentboard",
+    "save-note",
+    "--file",
+    file,
+    "--title",
+    titleOf(markdown),
+    "--author",
+    "api-doctor",
+    "--json",
+  ]
+  if (input.runId) args.push("--run-id", input.runId)
+
+  try {
+    const { stdout } = await execFileAsync(PYTHON, args, {
+      cwd: input.directory,
+      env: { ...process.env, AGENTBOARD_HOME: HOME },
+      windowsHide: true,
+      timeout: 60_000,
+      maxBuffer: 10 * 1024 * 1024,
+    })
+    return JSON.parse(stdout)
+  } catch (error) {
+    await log(`save final note failed: ${String(error)}`)
+    return undefined
+  } finally {
+    await rm(folder, { recursive: true, force: true }).catch(() => undefined)
+  }
+}
+
 function render(result: any): string {
   const summary = result?.diagnosis?.summary ?? "未识别到接口"
   const endpoints = Array.isArray(result?.endpoints) ? result.endpoints : []
@@ -138,18 +277,20 @@ function render(result: any): string {
   lines.push("", "### 保存")
   if (savedNote?.documentId) {
     lines.push(
-      `- 已自动保存到知识库：\`${savedNote.documentId}\`；不要重复调用 kb_save_note。`,
+      `- 预检已自动保存到知识库：\`${savedNote.documentId}\`；本轮结束后插件还会自动保存最终结论，不要重复调用 kb_save_note。`,
     )
   } else if (result?.saveError) {
-    lines.push(`- 自动保存失败：${result.saveError}`)
+    lines.push(`- 预检自动保存失败：${result.saveError}`)
   } else {
-    lines.push("- 未自动保存（没有足够信号）；如确认是问题，请调用 kb_save_note 保存。")
+    lines.push(
+      "- 预检未自动保存（没有足够信号）；如确认是问题，可在本轮结束后由插件保存最终结论，或手动调用 kb_save_note。",
+    )
   }
 
   lines.push(
     "",
     "### 请继续",
-    "不要重复 OCR / 接口索引检索；直接基于以上预检结果阅读页面源码，确认调用链与根因，做最小修复并运行相关检查。",
+    "不要重复 OCR / 接口索引检索；直接基于以上预检结果阅读页面源码，确认调用链与根因，做最小修复并运行相关检查。最终结论由插件在本轮结束后自动保存，不需要调用 kb_save_note。",
   )
   return lines.join("\n")
 }
@@ -158,6 +299,22 @@ export default Plugin.define({
   id: "agentboard.api-doctor",
   async setup(ctx) {
     await log("plugin loaded")
+
+    const pending = new Map<string, PendingSession>()
+    let stopped = false
+    const controller = new AbortController()
+
+    const rememberSession = (sessionID: string, result: any) => {
+      const similar = Array.isArray(result?.similar) ? result.similar : []
+      const runId = similar.find((item: any) => item?.runId)?.runId
+      pending.set(sessionID, {
+        directory: String(ctx.location.directory),
+        runId: runId ? String(runId) : undefined,
+        precheckHash: result?.markdown ? hashOf(String(result.markdown)) : undefined,
+        savedHashes: new Set(),
+      })
+    }
+
     await ctx.session.hook("prompt", async (event: any) => {
       try {
         const text = String(event?.prompt?.text ?? "")
@@ -197,6 +354,7 @@ export default Plugin.define({
         }
         const sessionID = event?.sessionID
         if (sessionID) {
+          rememberSession(String(sessionID), result)
           try {
             await ctx.session.switchAgent({ sessionID, agent: "api-doctor" })
             await log("switched agent to api-doctor")
@@ -208,5 +366,96 @@ export default Plugin.define({
         await log(`prompt hook failed: ${String(error)}`)
       }
     })
+
+    // Manual fallback: /ab-save writes the last assistant reply of the current
+    // session to the knowledge base even when the automatic save missed.
+    try {
+      await ctx.command.transform((editor) => {
+        editor.add({
+          name: "ab-save",
+          description: "把当前会话最后一条助手回复保存到 AgentBoard 知识库",
+          execute: async ({ sessionID }) => {
+            const messages = Array.from(await ctx.session.context({ sessionID }))
+            const markdown = extractFinalMarkdown(messages as any[])
+            if (!markdown) throw new Error("当前会话没有可保存的助手回复")
+            const item = pending.get(String(sessionID))
+            const saved = await saveFinalNote({
+              markdown,
+              directory: item?.directory ?? String(ctx.location.directory),
+              runId: item?.runId,
+            })
+            if (!saved) throw new Error("保存失败，详情见 opencode-api-doctor.log")
+            pending.delete(String(sessionID))
+            await log(`manual note saved session=${sessionID}`)
+          },
+        })
+      })
+    } catch (error) {
+      await log(`register /ab-save failed: ${String(error)}`)
+    }
+
+    // When the api-doctor execution finishes, persist the final assistant
+    // answer as a KB note. A similar run, when found during the precheck,
+    // makes this a note attached to that run.
+    void (async () => {
+      try {
+        const stream: any = (ctx.event as any).subscribe({ signal: controller.signal })
+        for await (const event of stream) {
+          if (stopped) break
+          const type = String(event?.type ?? "")
+          if (type === "session.execution.failed") {
+            await log(`execution failed session=${eventSessionID(event)}`)
+            continue
+          }
+          if (type !== "session.execution.succeeded") continue
+
+          const sessionID = eventSessionID(event)
+          if (!sessionID) continue
+          const item = pending.get(sessionID)
+          if (!item) continue
+
+          let messages: any[] = []
+          try {
+            messages = Array.from(await ctx.session.context({ sessionID }))
+          } catch (error) {
+            await log(`read session context failed: ${String(error)}`)
+            continue
+          }
+
+          const markdown = extractFinalMarkdown(messages)
+          if (!looksLikeFinding(markdown)) {
+            await log(`final note skipped: not a finding (${markdown.length} chars) session=${sessionID}`)
+            continue
+          }
+
+          const hash = hashOf(markdown)
+          if (hash === item.precheckHash || item.savedHashes.has(hash)) {
+            await log(`final note skipped: duplicate session=${sessionID}`)
+            continue
+          }
+
+          const saved = await saveFinalNote({
+            markdown,
+            directory: String(event?.location?.directory ?? item.directory),
+            runId: item.runId,
+          })
+          if (!saved) continue
+
+          item.savedHashes.add(hash)
+          pending.delete(sessionID)
+          await log(
+            `final note saved ${saved.documentId ?? saved.id ?? ""} session=${sessionID} run=${item.runId ?? "-"}`,
+          )
+        }
+      } catch (error) {
+        await log(`event subscription failed: ${String(error)}`)
+      }
+    })()
+
+    return () => {
+      stopped = true
+      controller.abort()
+      pending.clear()
+    }
   },
 })

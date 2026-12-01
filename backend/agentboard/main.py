@@ -220,6 +220,61 @@ def run_api_diagnose(args: argparse.Namespace) -> None:
             print(f"\n---\n已保存到知识库：{note['documentId']}")
 
 
+def run_save_note(args: argparse.Namespace) -> None:
+    """Persist a final troubleshooting report as a KB note.
+
+    Used by the OpenCode ``api-doctor`` plugin after a session finishes. The
+    plugin writes the final Markdown to a temp file and passes ``--file`` so
+    stdin encoding never matters on Windows.
+    """
+
+    import json
+
+    from agentboard.services.api_diagnose import resolve_project
+    from agentboard.services.knowledge import KnowledgeStore
+
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.stderr.reconfigure(encoding="utf-8")
+    except Exception:  # noqa: BLE001 - console may not support it
+        pass
+
+    if args.file:
+        path = Path(args.file).expanduser()
+        if not path.is_file():
+            raise SystemExit(f"文件不存在：{path}")
+        markdown = path.read_text(encoding="utf-8")
+    else:
+        markdown = sys.stdin.read()
+    markdown = markdown.strip()
+    if not markdown:
+        raise SystemExit("排查报告为空")
+
+    settings = Settings()
+    try:
+        project = resolve_project(settings, args.project, args.project_path)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+
+    knowledge = KnowledgeStore(settings)
+    try:
+        note = knowledge.add_ocr_note(
+            str(project["id"]),
+            markdown,
+            title=args.title,
+            run_id=args.run_id or None,
+            author=args.author,
+        )
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+
+    if args.json:
+        print(json.dumps(note, ensure_ascii=False, indent=2))
+    else:
+        target = note.get("documentId") or note.get("id")
+        print(f"已保存排查记录：{target}")
+
+
 def run_api_index_scan(args: argparse.Namespace) -> None:
     """Re-scan API index with the source venv Python.
 
@@ -268,6 +323,14 @@ def cli() -> None:
     diagnose.add_argument("--save", action="store_true")
     diagnose.add_argument("--title", default="截图排查")
     diagnose.add_argument("--json", action="store_true")
+    save_note = sub.add_parser("save-note")
+    save_note.add_argument("--file", default="", help="Markdown 文件；不传则从 stdin 读取")
+    save_note.add_argument("--title", default="api-doctor 排查记录")
+    save_note.add_argument("--project", default="")
+    save_note.add_argument("--project-path", default="")
+    save_note.add_argument("--run-id", default="")
+    save_note.add_argument("--author", default="api-doctor")
+    save_note.add_argument("--json", action="store_true")
     api_scan = sub.add_parser("api-index-scan")
     api_scan.add_argument("--project", default="")
     api_scan.add_argument("--project-path", default="")
@@ -276,6 +339,9 @@ def cli() -> None:
     command = args.command or "gui"
     if command == "api-diagnose":
         run_api_diagnose(args)
+        return
+    if command == "save-note":
+        run_save_note(args)
         return
     if command == "api-index-scan":
         run_api_index_scan(args)

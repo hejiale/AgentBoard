@@ -354,9 +354,10 @@ GET  /api/kb/api-index/stats      ?projectId
 5. 查知识库相似失败、错误签名、已知修复；
 6. 自动保存排查记录；
 7. 把预检结果注入当前 prompt；
-8. 切换当前会话到 `api-doctor` Agent。
+8. 切换当前会话到 `api-doctor` Agent；
+9. 本轮执行结束后，把最终助手回复保存到知识库。
 
-截图附件在 OCR 后会从 prompt 移除，文本模型也能处理截图。
+最终结论有相似 run 时挂到该 run 下，否则生成独立排查记录；自动保存未触发时可在 OpenCode 里执行 `/ab-save`。截图附件在 OCR 后会从 prompt 移除，文本模型也能处理截图。
 
 ### 7.2 自动触发插件
 
@@ -382,6 +383,8 @@ D:\AgentBoardData\logs\opencode-api-doctor.log
 
 禁用：从 `~/.config/opencode/opencode.jsonc` 的 `plugins` 中移除该目录。
 
+插件代码更新后，重启 OpenCode 服务或新开一个 OpenCode 会话再验证；`opencode reload` 主要重载配置和 Agent 文件。
+
 ### 7.3 CLI
 
 ```powershell
@@ -394,8 +397,12 @@ D:\AgentBoard\scripts\api-diagnose.cmd --text "POST /developApp/createApp 500" -
 # 指定项目；不指定时按当前 cwd / 已登记项目匹配
 D:\AgentBoard\scripts\api-diagnose.cmd --text "..." --project p-ca60d5d6
 
-# 诊断并保存排查记录（插件使用）
+# 诊断并保存预检报告（插件使用）
 D:\AgentBoard\scripts\api-diagnose.cmd --text "..." --save --json
+
+# 直接保存最终排查记录（插件自动保存最终结论时使用）
+backend\.venv\Scripts\python.exe -m agentboard save-note `
+  --file D:\path\final.md --project p-ca60d5d6 --json
 ```
 
 ### 7.4 api-doctor Agent
@@ -409,7 +416,7 @@ D:\AgentBoard\scripts\api-diagnose.cmd --text "..." --save --json
 - `mode: primary`
 - `edit: ask`：需要改代码时确认后做最小修复
 - `shell: ask`：运行 lint / type-check / 用例前确认
-- 工作流：预检结果 → 页面源码 → 根因 → 最小修复 → 运行检查 → 保存报告
+- 工作流：预检结果 → 页面源码 → 根因 → 最小修复 → 运行检查 → 插件自动保存最终报告
 - 结论必须引用 `run:<id>#step-<n>` 或页面文件；没有证据时明确说「无法确认」
 
 ### 7.5 KB MCP（ab-kb）
