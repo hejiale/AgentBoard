@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   App as AntApp,
-  AutoComplete,
   Button,
   Drawer,
   Form,
@@ -14,7 +13,7 @@ import {
   Tabs,
   Tag,
 } from 'antd';
-import { DeleteOutlined, PlusOutlined } from '@ant-design/icons';
+import { DeleteOutlined, PlusOutlined, RobotOutlined } from '@ant-design/icons';
 import { api, postJson } from '../api';
 import type {
   AgentDetail,
@@ -28,6 +27,8 @@ import type {
 } from '../types';
 import { agentPath, buildAgentPreview, shortPath, skillKey } from '../utils';
 import { AGENT_TEMPLATES } from '../templates';
+import { useGenerationJob } from '../hooks/useGenerationJob';
+import GenerationLogModal from './GenerationLogModal';
 
 interface PreviewResult {
   markdown: string;
@@ -42,7 +43,6 @@ interface Props {
   scope: Scope;
   projectId?: string | null;
   agentId?: string;
-  models: string[];
   projects: ProjectItem[];
   activeProjectId: string;
   onClose: () => void;
@@ -75,7 +75,6 @@ export default function AgentDrawer({
   scope,
   projectId,
   agentId,
-  models,
   projects,
   activeProjectId,
   onClose,
@@ -87,7 +86,21 @@ export default function AgentDrawer({
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [logOpen, setLogOpen] = useState(false);
   const [check, setCheck] = useState<PreviewResult | null>(null);
+  const {
+    job: generationJob,
+    running: generating,
+    start: startGeneration,
+    reset: resetGeneration,
+  } = useGenerationJob({
+    kind: 'agent',
+    onDone: (job) => {
+      form.setFieldsValue({ body: job.markdown ?? '' });
+      message.success('AI 已生成 System Prompt，请检查后保存');
+    },
+    onError: (content) => message.error(content),
+  });
   const [skillOptions, setSkillOptions] = useState<AgentSkillOption[]>([]);
   const [missingSkills, setMissingSkills] = useState<AgentSkillRef[]>([]);
   const [skillsLoading, setSkillsLoading] = useState(false);
@@ -135,6 +148,8 @@ export default function AgentDrawer({
     setTab('form');
     setCheck(null);
     setMissingSkills([]);
+    resetGeneration();
+    setLogOpen(false);
     form.resetFields();
     if (mode === 'edit' && agentId) {
       setLoading(true);
@@ -172,7 +187,18 @@ export default function AgentDrawer({
         body: '',
       });
     }
-  }, [open, mode, agentId, scope, projectId, activeProjectId, projects, form, message]);
+  }, [
+    open,
+    mode,
+    agentId,
+    scope,
+    projectId,
+    activeProjectId,
+    projects,
+    form,
+    message,
+    resetGeneration,
+  ]);
 
   useEffect(() => {
     if (!open) return;
@@ -216,9 +242,16 @@ export default function AgentDrawer({
     message,
   ]);
 
+  const selectedSkillRefs = (keys: string[]): AgentSkillRef[] => {
+    const byKey = new Map(skillOptions.map((item) => [skillKey(item), item]));
+    return keys
+      .map((key) => byKey.get(key))
+      .filter((item): item is AgentSkillOption => Boolean(item))
+      .map((item) => ({ scope: item.scope, projectId: item.projectId, dir: item.dir }));
+  };
+
   const collect = async (): Promise<AgentPayload> => {
     const values = await form.validateFields();
-    const byKey = new Map(skillOptions.map((item) => [skillKey(item), item]));
     const selected = (values.skills ?? []) as string[];
     if (skillsLoading) {
       throw new Error('Skill 列表加载中，请稍候再保存');
@@ -226,10 +259,7 @@ export default function AgentDrawer({
     if (selected.length > 0 && skillOptions.length === 0 && missingSkills.length === 0) {
       throw new Error('Skill 列表加载失败，请重试');
     }
-    const skills = selected
-      .map((key) => byKey.get(key))
-      .filter((item): item is AgentSkillOption => Boolean(item))
-      .map((item) => ({ scope: item.scope, projectId: item.projectId, dir: item.dir }));
+    const skills = selectedSkillRefs(selected);
     if (selected.length !== skills.length) {
       message.warning('部分 Skill 当前不可用，已从本次保存中移除');
     }
@@ -237,10 +267,13 @@ export default function AgentDrawer({
       id: values.id,
       scope: values.scope,
       projectId: values.scope === 'project' ? values.projectId ?? null : null,
+      originalScope: mode === 'edit' ? scope : null,
+      originalProjectId:
+        mode === 'edit' && scope === 'project' ? projectId ?? null : null,
       description: values.description ?? '',
       mode: values.mode,
       model: values.model || null,
-      color: values.color || null,
+      color: /^#[0-9a-fA-F]{6}$/.test(String(values.color ?? '')) ? values.color : null,
       steps: values.steps ?? null,
       hidden: Boolean(values.hidden),
       permissions: (values.permissions ?? []).map((rule: PermissionRule) => ({
@@ -251,6 +284,44 @@ export default function AgentDrawer({
       skills,
       body: values.body ?? '',
     };
+  };
+
+  const generateBody = async () => {
+    const description = String(form.getFieldValue('description') ?? '').trim();
+    if (!description) {
+      message.warning('请先填写 Agent 描述，再让 AI 生成 System Prompt');
+      return;
+    }
+    if (skillsLoading) {
+      message.warning('Skill 列表加载中，请稍候');
+      return;
+    }
+    const keys = (form.getFieldValue('skills') as string[] | undefined) ?? [];
+    if (keys.length > 0 && skillOptions.length === 0 && missingSkills.length === 0) {
+      message.warning('Skill 列表加载失败，请重试');
+      return;
+    }
+    const payload = {
+      id: String(form.getFieldValue('id') ?? ''),
+      description,
+      scope: (form.getFieldValue('scope') as Scope | undefined) ?? scope,
+      projectId:
+        form.getFieldValue('scope') === 'project'
+          ? (form.getFieldValue('projectId') as string | undefined) ?? null
+          : null,
+      mode: String(form.getFieldValue('mode') ?? 'primary'),
+      skills: selectedSkillRefs(keys),
+      body: String(form.getFieldValue('body') ?? ''),
+    };
+    if (generating) return;
+    setCheck(null);
+    try {
+      await startGeneration(payload);
+      setLogOpen(true);
+    } catch (err) {
+      setLogOpen(false);
+      message.error((err as Error).message);
+    }
   };
 
   const validate = async () => {
@@ -322,6 +393,7 @@ export default function AgentDrawer({
   };
 
   return (
+    <>
     <Drawer
       open={open}
       size={780}
@@ -343,11 +415,13 @@ export default function AgentDrawer({
             保存时会备份、写入 agents/&lt;id&gt;.md、reload 并校验可见性
           </span>
           <Space>
-            <Button onClick={onClose}>取消</Button>
-            <Button loading={checking} onClick={validate}>
+            <Button onClick={onClose} disabled={generating}>
+              取消
+            </Button>
+            <Button loading={checking} disabled={generating} onClick={validate}>
               校验
             </Button>
-            <Button type="primary" loading={saving} onClick={save}>
+            <Button type="primary" loading={saving} disabled={generating} onClick={save}>
               保存并应用
             </Button>
           </Space>
@@ -423,9 +497,9 @@ export default function AgentDrawer({
                   </Form.Item>
                   <Form.Item label="作用域" name="scope" rules={[{ required: true }]}>
                     <Radio.Group
-                      disabled={mode === 'edit'}
                       onChange={(event) => {
                         const nextScope = event.target.value as Scope;
+                        setMissingSkills([]);
                         const patch: Record<string, unknown> = { skills: [] };
                         if (nextScope === 'global') patch.projectId = null;
                         if (nextScope === 'project' && !form.getFieldValue('projectId')) {
@@ -451,12 +525,15 @@ export default function AgentDrawer({
                     label="项目目录"
                     name="projectId"
                     rules={[{ required: true, message: '请选择项目目录' }]}
-                    extra={mode === 'edit' ? '编辑时不能切换项目' : '项目级 Agent 保存在 AgentBoard，切换到该项目时同步到全局 OpenCode'}
+                    extra="保存时会移动到所选项目；切换项目或作用域需要重新选择关联 Skills"
                   >
                     <Select
-                      disabled={mode === 'edit' || !hasProject}
+                      disabled={!hasProject}
                       placeholder="选择已加入的项目"
-                      onChange={() => form.setFieldsValue({ skills: [] })}
+                      onChange={() => {
+                        setMissingSkills([]);
+                        form.setFieldsValue({ skills: [] });
+                      }}
                       options={projects.map((project) => ({
                         value: project.id,
                         label: `${project.name}${project.id === activeProjectId ? ' · 当前' : ''}`,
@@ -501,58 +578,34 @@ export default function AgentDrawer({
                   />
                 </Form.Item>
 
-                <div className="grid grid-cols-3 gap-x-4">
-                  <Form.Item label="模式" name="mode" rules={[{ required: true }]}>
-                    <Select
-                      options={[
-                        { value: 'primary', label: 'primary · 主入口' },
-                        { value: 'subagent', label: 'subagent · 子代理' },
-                        { value: 'all', label: 'all · 两者皆可' },
-                      ]}
-                    />
-                  </Form.Item>
-                  <Form.Item label="模型" name="model" extra="留空则继承会话模型">
-                    <AutoComplete
-                      placeholder="provider/model"
-                      options={models.map((value) => ({ value }))}
-                      filterOption={(input, option) =>
-                        String(option?.value ?? '')
-                          .toLowerCase()
-                          .includes(input.toLowerCase())
-                      }
-                    />
-                  </Form.Item>
-                  <Form.Item label="步数上限" name="steps">
-                    <InputNumber min={1} max={200} placeholder="继承" className="!w-full" />
-                  </Form.Item>
-                </div>
+                <Form.Item label="模式" name="mode" rules={[{ required: true }]}>
+                  <Select
+                    options={[
+                      { value: 'primary', label: 'primary · 主入口' },
+                      { value: 'subagent', label: 'subagent · 子代理' },
+                      { value: 'all', label: 'all · 两者皆可' },
+                    ]}
+                  />
+                </Form.Item>
 
-                <div className="grid grid-cols-2 gap-x-4">
-                  <Form.Item
-                    label="颜色"
-                    name="color"
-                    rules={[{ pattern: /^#[0-9a-fA-F]{6}$/, message: '#rrggbb' }]}
-                  >
-                    <Input
-                      className="ab-code"
-                      suffix={
-                        <span
-                          className="inline-block h-3.5 w-3.5 rounded-sm border border-line"
-                          style={{ background: watched?.color || 'transparent' }}
-                        />
-                      }
-                    />
-                  </Form.Item>
-                  <Form.Item label="可见性" name="hidden">
-                    <Select
-                      placeholder="正常显示"
-                      options={[
-                        { value: false, label: '正常显示' },
-                        { value: true, label: 'hidden · 不在列表展示' },
-                      ]}
-                    />
-                  </Form.Item>
-                </div>
+                {/* 暂不展示，但保留已有值，避免编辑旧 Agent 时静默清空。 */}
+                <Form.Item name="model" hidden>
+                  <Input />
+                </Form.Item>
+                <Form.Item name="steps" hidden>
+                  <InputNumber min={1} max={200} />
+                </Form.Item>
+                <Form.Item name="color" hidden>
+                  <Input />
+                </Form.Item>
+                <Form.Item name="hidden" hidden>
+                  <Select
+                    options={[
+                      { value: false, label: '正常显示' },
+                      { value: true, label: 'hidden · 不在列表展示' },
+                    ]}
+                  />
+                </Form.Item>
 
                 <Form.Item label="权限规则" className="!mb-2">
                   <div className="mb-1 text-[11px] text-muted">
@@ -618,10 +671,35 @@ export default function AgentDrawer({
                 </Form.List>
 
                 <Form.Item
-                  label="System Prompt"
+                  label={
+                    <span className="flex items-center gap-2">
+                      System Prompt
+                      <Button
+                        type="link"
+                        size="small"
+                        icon={<RobotOutlined />}
+                        loading={generating}
+                        disabled={saving || checking}
+                        onClick={generateBody}
+                        className="!px-0 !text-[11px]"
+                      >
+                        AI 生成 / 优化
+                      </Button>
+                      <Button
+                        type="link"
+                        size="small"
+                        disabled={!generationJob}
+                        onClick={() => setLogOpen(true)}
+                        title={generationJob ? '查看本次 AI 生成过程' : '生成完成后可查看'}
+                        className="!px-0 !text-[11px]"
+                      >
+                        查看
+                      </Button>
+                    </span>
+                  }
                   name="body"
                   rules={[{ required: true, message: '请填写 System Prompt' }]}
-                  extra="Markdown body 会被 OpenCode 当作该 Agent 的 system prompt。"
+                  extra="根据描述和关联 Skills 生成；Markdown body 会被 OpenCode 当作该 Agent 的 system prompt。生成后请检查再保存。"
                 >
                   <Input.TextArea
                     rows={16}
@@ -650,5 +728,11 @@ export default function AgentDrawer({
         ]}
       />
     </Drawer>
+    <GenerationLogModal
+      open={logOpen}
+      log={generationJob}
+      onClose={() => setLogOpen(false)}
+    />
+    </>
   );
 }

@@ -1,4 +1,6 @@
+import json
 from pathlib import Path
+import subprocess
 import time
 
 from fastapi.testclient import TestClient
@@ -228,3 +230,209 @@ def test_global_agent_cannot_link_project_skill(tmp_path: Path):
     assert "不在当前作用域" in response.json()["detail"]
 
     assert not (settings.home / "opencode" / "agents" / "demo.md").exists()
+
+
+def test_generate_agent_markdown_uses_description_and_skills(tmp_path: Path, monkeypatch):
+    app, settings, _ = _app(tmp_path)
+    _write_skill(settings.home / "opencode" / "skills", "bw-i18n", "i18n helper")
+    client = TestClient(app, headers={"x-agentboard-token": settings.token})
+    captured: dict[str, list[str]] = {}
+    output = "\n".join(
+        [
+            json.dumps({"type": "step_start", "part": {}}),
+            json.dumps(
+                {
+                    "type": "text",
+                    "part": {"text": "你是测试 Agent。\n\n先检查 i18n。"},
+                }
+            ),
+        ]
+    )
+
+    def fake_run(args, **kwargs):
+        captured["args"] = args
+        return subprocess.CompletedProcess(args=[], returncode=0, stdout=output, stderr="")
+
+    monkeypatch.setattr("agentboard.services.opencode.run_cli", fake_run)
+    response = client.post(
+        "/api/agents/generate",
+        json={
+            "id": "demo",
+            "description": "负责检查国际化",
+            "scope": "global",
+            "mode": "primary",
+            "skills": [{"scope": "global", "projectId": None, "dir": "bw-i18n"}],
+            "body": "",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["markdown"].startswith("你是测试 Agent")
+    assert response.json()["log"]["exitCode"] == 0
+    prompt = captured["args"][-1]
+    assert "负责检查国际化" in prompt
+    assert "bw-i18n" in prompt
+    assert "i18n helper" in prompt
+
+    missing = client.post(
+        "/api/agents/generate",
+        json={"description": "   ", "scope": "global", "skills": [], "body": ""},
+    )
+    assert missing.status_code == 400
+    assert "描述" in missing.json()["detail"]
+
+
+def test_edit_agent_can_move_project_to_global(tmp_path: Path, monkeypatch):
+    app, settings, opencode = _app(tmp_path)
+    monkeypatch.setattr(opencode, "reload", lambda *args, **kwargs: {"ok": True, "output": "stub"})
+    monkeypatch.setattr(opencode, "_agent_visible", lambda *args: True)
+    client = TestClient(app, headers={"x-agentboard-token": settings.token})
+    project_id = settings.active_project_id
+
+    created = client.post(
+        "/api/agents",
+        json={
+            "id": "move-me",
+            "scope": "project",
+            "projectId": project_id,
+            "description": "move test",
+            "mode": "primary",
+            "body": "项目版本",
+        },
+    )
+    assert created.status_code == 200, created.text
+    old_target = settings.home / "projects" / project_id / "agents" / "move-me.md"
+    assert old_target.exists()
+
+    moved = client.post(
+        "/api/agents",
+        json={
+            "id": "move-me",
+            "scope": "global",
+            "projectId": None,
+            "originalScope": "project",
+            "originalProjectId": project_id,
+            "description": "move test",
+            "mode": "primary",
+            "body": "全局版本",
+        },
+    )
+    assert moved.status_code == 200, moved.text
+    assert not old_target.exists()
+    assert moved.json()["agent"]["scope"] == "global"
+    assert "全局版本" in (
+        settings.home / "opencode" / "agents" / "move-me.md"
+    ).read_text(encoding="utf-8")
+
+
+def test_edit_agent_can_move_global_to_inactive_project(tmp_path: Path, monkeypatch):
+    app, settings, opencode = _app(tmp_path)
+    monkeypatch.setattr(opencode, "reload", lambda *args, **kwargs: {"ok": True, "output": "stub"})
+    monkeypatch.setattr(opencode, "_agent_visible", lambda *args: True)
+    other = tmp_path / "other-project"
+    other.mkdir()
+    other_project = settings.add_project(str(other))
+    client = TestClient(app, headers={"x-agentboard-token": settings.token})
+
+    created = client.post(
+        "/api/agents",
+        json={
+            "id": "move-me",
+            "scope": "global",
+            "description": "move test",
+            "mode": "primary",
+            "body": "全局版本",
+        },
+    )
+    assert created.status_code == 200, created.text
+    old_target = settings.home / "opencode" / "agents" / "move-me.md"
+    assert old_target.exists()
+
+    moved = client.post(
+        "/api/agents",
+        json={
+            "id": "move-me",
+            "scope": "project",
+            "projectId": other_project["id"],
+            "originalScope": "global",
+            "originalProjectId": None,
+            "description": "move test",
+            "mode": "primary",
+            "body": "其他项目版本",
+        },
+    )
+    assert moved.status_code == 200, moved.text
+    assert not old_target.exists()
+    assert moved.json()["agent"]["scope"] == "project"
+    assert moved.json()["agent"]["projectId"] == other_project["id"]
+    assert (
+        settings.home
+        / "projects"
+        / other_project["id"]
+        / "agents"
+        / "move-me.md"
+    ).exists()
+
+
+def test_agent_generation_job_exposes_live_log(tmp_path: Path, monkeypatch):
+    app, settings, _ = _app(tmp_path)
+    client = TestClient(app, headers={"x-agentboard-token": settings.token})
+    output = '{"type":"text","part":{"text":"流式输出"}}\n'
+
+    def fake_run(args, **kwargs):
+        on_line = kwargs.get("on_line")
+        if on_line:
+            on_line("stdout", output)
+        return subprocess.CompletedProcess(args=[], returncode=0, stdout=output, stderr="")
+
+    monkeypatch.setattr("agentboard.services.opencode.run_cli", fake_run)
+    started = client.post(
+        "/api/agents/generate/jobs",
+        json={
+            "description": "流式测试",
+            "scope": "global",
+            "mode": "primary",
+            "skills": [],
+            "body": "",
+        },
+    )
+    assert started.status_code == 200, started.text
+    job_id = started.json()["id"]
+
+    data = started.json()
+    for _ in range(100):
+        data = client.get(f"/api/agents/generate/jobs/{job_id}").json()
+        if data["status"] != "running":
+            break
+        time.sleep(0.05)
+
+    assert data["status"] == "done"
+    assert data["markdown"] == "流式输出"
+    assert "流式输出" in data["stdout"]
+    assert data["prompt"]
+    assert data["exitCode"] == 0
+
+
+def test_generate_agent_failure_returns_process_log(tmp_path: Path, monkeypatch):
+    app, settings, _ = _app(tmp_path)
+    client = TestClient(app, headers={"x-agentboard-token": settings.token})
+
+    def fake_run(*args, **kwargs):
+        return subprocess.CompletedProcess(
+            args=[],
+            returncode=1,
+            stdout='{"type":"error","error":"bad"}\n',
+            stderr="model unavailable\n",
+        )
+
+    monkeypatch.setattr("agentboard.services.opencode.run_cli", fake_run)
+    response = client.post(
+        "/api/agents/generate",
+        json={"description": "demo", "scope": "global", "skills": [], "body": ""},
+    )
+
+    assert response.status_code == 400
+    body = response.json()
+    assert "log" in body
+    assert body["log"]["exitCode"] == 1
+    assert "model unavailable" in body["log"]["stderr"]

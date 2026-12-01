@@ -5,5 +5,7 @@ export type RouteKey =
   | 'agents'
   | 'skills'
   | 'browser'
+  | 'tests'
+  | 'knowledge'
   | 'doctor'
   | 'history';

@@ -6,8 +6,9 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Query
 
-from agentboard.api.deps import get_opencode
-from agentboard.schemas import AgentPayload, AgentPreview
+from agentboard.api.deps import get_generation_jobs, get_opencode
+from agentboard.schemas import AgentGeneratePayload, AgentPayload, AgentPreview
+from agentboard.services.generation_jobs import GenerationJobStore
 from agentboard.services.opencode import OpenCodeService
 
 router = APIRouter(prefix="/agents", tags=["agents"])
@@ -45,6 +46,31 @@ def preview_agent(
     payload: AgentPreview, opencode: OpenCodeService = Depends(get_opencode)
 ) -> dict[str, Any]:
     return opencode.preview_agent(payload.model_dump())
+
+
+@router.post("/generate")
+def generate_agent(
+    payload: AgentGeneratePayload, opencode: OpenCodeService = Depends(get_opencode)
+) -> dict[str, Any]:
+    return opencode.generate_agent_markdown(payload.model_dump())
+
+
+@router.post("/generate/jobs")
+def start_agent_generation(
+    payload: AgentGeneratePayload,
+    jobs: GenerationJobStore = Depends(get_generation_jobs),
+) -> dict[str, Any]:
+    return jobs.start("agent", payload.model_dump())
+
+
+@router.get("/generate/jobs/{job_id}")
+def get_agent_generation(
+    job_id: str, jobs: GenerationJobStore = Depends(get_generation_jobs)
+) -> dict[str, Any]:
+    job = jobs.get(job_id)
+    if job is None:
+        raise ValueError("生成任务不存在或已过期")
+    return job
 
 
 @router.post("")

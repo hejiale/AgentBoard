@@ -1,6 +1,16 @@
 let token = '';
 
-import type { ProjectItem } from './types';
+import type { GenerationLog, ProjectItem } from './types';
+
+export class ApiError extends Error {
+  log?: GenerationLog;
+
+  constructor(message: string, log?: GenerationLog) {
+    super(message);
+    this.name = 'ApiError';
+    this.log = log;
+  }
+}
 
 export interface SessionBootstrap {
   token: string;
@@ -44,8 +54,11 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     }
   }
   if (!response.ok) {
-    const detail = (data as { detail?: string } | null)?.detail;
-    throw new Error(detail || `${response.status} ${response.statusText}`);
+    const body = data as { detail?: string; log?: GenerationLog } | null;
+    throw new ApiError(
+      body?.detail || `${response.status} ${response.statusText}`,
+      body?.log,
+    );
   }
   return data as T;
 }

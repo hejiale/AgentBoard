@@ -2,7 +2,7 @@
 
 > 面向 OpenCode 的本地「配置与内容工作台」：管理多个项目目录、全局 / 项目级 Agent 与 Skill，支持本地新建与远程导入三方 Skill，并通过 `opencode reload` 同步到本机 OpenCode。
 
-**当前状态：v0.1 可运行版本（2026-11-27，持续补齐中）。** 方案文档仍是 v0.3；可运行代码在 `backend/` 与 `frontend/`，已覆盖桌面壳、Agent / Skill 写入与回滚闭环，并提前实现了多项目目录与 Skill 管理。
+**当前状态：v0.1 可运行版本（2026-12-01，持续补齐中）。** 方案文档仍是 v0.3；可运行代码在 `backend/` 与 `frontend/`，已覆盖桌面壳、Agent / Skill 写入与回滚闭环、多项目目录、Skill 管理，以及本地「测试执行经验知识库」v1。
 
 ---
 
@@ -35,11 +35,14 @@ v0.1 已实现：
 - **Skills**：读取全局与 AgentBoard 项目级备份；支持本地新建、AI 生成 / 优化 `SKILL.md` 正文、编辑、删除、远程导入（GitHub 目录 / 文件、原始 `SKILL.md`、zip / tar.gz）、中文描述（`description_zh`）、全局 / 项目级作用域；切换项目时同步当前项目副本到全局；
 - **安全写入**：写入前快照到 `%LOCALAPPDATA%\AgentBoard\backups`，写入后以目标项目为 cwd 执行 `opencode reload` + `opencode debug agents` 校验，失败自动回滚；Skill 写入带重试与回滚；
 - **历史**：文件级备份列表与一键回滚；
-- **Browser Lab**：固定使用 Microsoft Edge（独立 profile + CDP），采集 console / pageerror / 4xx / 失败请求 / 整页截图；
+- **Browser Lab**：固定使用 Microsoft Edge（独立 profile + CDP），自动登录并巡检同源页面，采集 console / pageerror / 4xx / 失败请求；只为接口报错页面截图，截图写入所选项目，日志与报告写入 AgentBoard 数据目录；
+- **测试用例**：按项目维护用例名称、页面路径、账号密码、执行描述和步骤 DSL；支持 AI 细化执行流程；点击「立即执行」会打开 Edge、自动登录、执行步骤，并把步骤、console / network 和截图写入本地 SQLite（`D:\AgentBoardData\agentboard.db`，截图存 `D:\AgentBoardData\tests\<runId>\`）；密码使用 Windows DPAPI 加密；
+- **知识库 v1**：把测试用例与执行记录蒸馏成用例卡 / 执行卡 / 错误签名 / 排查记录，写入同一个 SQLite；执行结束自动入库，支持全量回填、重建索引、FTS5 中文子串检索、按项目 / 来源 / 状态过滤、错误签名聚合、人工记录根因与修复；日志入库前自动脱敏 JWT / token / password / cookie；
+- **接口索引 v1**：按项目扫描 Swagger / service / `src/api` / 页面 / 路由，建立「接口 → 调用页面 → 路由」映射；知识库「接口索引」页支持按项目配置扫描目录、自动扫描、按路径 / operationId / 摘要反查页面；
 - **设置**：OpenCode 配置目录、CDP 端口、默认视口；项目目录统一在「项目」页管理；
 - **桌面客户端**：固定侧边栏 + 顶部栏，仅内容区滚动；窗口 / 任务栏使用 AgentBoard 品牌图标。
 
-本版暂不含：Pack 导入导出、MCP 管理、模型配置、知识库、Dev Cockpit 启动子应用、Playwright 用例生成、Skill 市场搜索与版本更新。这些按 README 后续阶段推进。
+本版暂不含：Pack 导入导出、MCP 管理、模型配置、知识库 MCP 与 Agent 绑定、向量检索、Dev Cockpit 启动子应用、Playwright 用例生成、Skill 市场搜索与版本更新。这些按 README 后续阶段推进；知识库的后续方案见 [9.6](#96-后续执行计划下次从这里继续)。
 
 > 项目模型：项目级 Agent / Skill 统一保存在 AgentBoard 的 `projects/<projectId>/` 备份中，不写入项目目录。切换当前项目时，把该项目副本复制到 `~/.config/opencode`，并移除上一个项目的副本；被覆盖的同名全局文件会备份，切走时恢复。项目目录只用于标识和 `opencode` cwd，删除项目目录不会丢失 AgentBoard 备份。
 
@@ -335,14 +338,16 @@ packs/bw-web/
 
 ### 5.5 本地知识库
 
+**当前 v1 先落「测试执行经验」：** 用例卡、执行卡、错误签名与排查记录自动汇入，FTS5 关键词检索 + 引用；项目文档 / 源码入库、向量检索与 KB MCP 按 [9.6](#96-后续执行计划下次从这里继续) 推进。
+
 **默认完全本地，不需要云端。** 索引、原文快照、向量都放在本机 SQLite，离线也能用；只有从市场导入 Skill 或主动开启云同步时才会联网。云端同步 / 团队共享是可选能力，不是 v1 的前提。
 
 - 多来源：本地目录、Git 仓库、单文件、URL；
-- 多集合：v1 只建 `bw-web`；个人笔记后续再加，不接入 `frontend-common`；
+- 多集合：每个项目一个「执行经验」集合；文档 / 个人笔记集合后续再加，不接入 `frontend-common`；
 - 增量同步：按 git commit + mtime + hash；
 - 解析：Markdown / MDX / 文本 / JSON / YAML / TS/TSX（可选 tree-sitter）；
 - 分块：按标题 + 代码块边界，保留 `path / heading / line_start / line_end`；
-- 中文检索：FTS5 + jieba 预分词；
+- 中文检索：v1 用 FTS5 trigram（子串匹配）；后续可加 jieba 预分词；
 - 向量检索：本地 ONNX（fastembed，模型随安装包内置），默认 hybrid（BM25 + 向量 + RRF）；
 - 零模型兜底：未配置或加载失败时自动退回纯关键词检索；
 - 检索测试页：输入 query，展示命中片段、来源、分数；
@@ -389,7 +394,10 @@ packs/bw-web/
 | 同步 | 已实现 | 扫描所有项目目录，把项目内 Agent / Skill 备份后同步到对应 AgentBoard 项目备份 |
 | Agents | 已实现 | 全局 / 项目级列表与筛选、创建 / 编辑 / 删除、权限编辑、模型校验 |
 | Skills | 已实现 | 全局 / 项目级列表、本地新建、AI 生成正文、编辑、删除、远程导入、中文描述、路径与来源 |
-| 调试台 | 已实现 | Edge + CDP、console / network / 截图 |
+| 调试台 | 已实现 | Edge + CDP、自动登录、同源页面巡检、接口报错截图、日志写入 AgentBoard 数据目录 |
+| 测试用例 | 已实现（v1） | 按项目维护用例、步骤 DSL、AI 细化、立即执行、SQLite 执行记录 |
+| 知识库 | 已实现（v1） | 执行记录入库、来源 / 状态过滤、FTS5 检索、错误签名、根因 / 修复记录、重建索引 |
+| 接口索引 | 已实现（v1） | 按项目扫描接口与调用页面、配置 globs、自动扫描、反查路由 |
 | 历史 | 已实现 | 备份列表、一键回滚 |
 | 环境体检 | 已实现 | OpenCode、配置目录、项目目录、Node / pnpm、Playwright |
 | 运行 | 规划 | App / 子应用启动、端口、日志、环境切换、API 连通性 |
@@ -400,7 +408,7 @@ packs/bw-web/
 | 模型 | 规划 | Provider、自定义模型、能力探测、角色绑定、同步 OpenCode |
 | 市场 | 部分实现 | 已支持单条远程导入；市场搜索、精选索引、版本更新待实现 |
 | Prompts | 规划 | 片段、命令、技能、组合、版本 |
-| 知识库 | 规划 | 来源、集合、同步、向量模型、重建索引、检索测试、统计 |
+| 知识库 | 已实现（v1） | 来源、集合、同步、检索测试、统计；向量模型、KB MCP 待后续 |
 | Packs | 规划 | 安装、导入、导出、升级、差异 |
 | 部署 | 规划 | 目标选择、diff、应用、历史、回滚 |
 | 设置 | 已实现 | OpenCode 配置目录、CDP 端口、视口、日志与诊断入口 |
@@ -428,6 +436,7 @@ packs/bw-web/
 目标：让 Agent 能「看到」页面，而不是只看代码。
 
 - 浏览器：外部 Chrome / Edge + 独立 profile + CDP；或 Python Playwright；
+- 自动巡检：输入入口 URL 与登录账号密码；入口页没有登录表单时会跟随登录链接或尝试 `/login`，登录后再遍历同源链接；日志与报告保存到 AgentBoard 数据目录的 `logs/browser-lab/<scanId>/`（`report.json` / `report.md` / `scan.log`），截图保存到所选项目的 `.agentboard/browser-lab/<scanId>/shots/`；仅接口报错的页面保存截图；
 - 页面：打开 URL、点击、输入、等待、刷新；
 - 观测：console、未捕获异常、失败请求、慢请求、HMR 错误、source map 堆栈；
 - 截图：全页 / 元素 / 视口；DOM 快照；
@@ -854,6 +863,8 @@ Skill 本质是「给 Agent 的指令 + 可能附带脚本」，是供应链风�
 
 ### 9.2 索引流程
 
+> v1 已实现「源数据 → 蒸馏 → 分块 → FTS5 trigram」这一段；jieba 预分词与 embedding 属于后续阶段，见 [9.6](#96-后续执行计划下次从这里继续)。
+
 ```text
 来源配置 + 选择 embedding 模型
   ↓
@@ -871,6 +882,8 @@ jieba 预分词 → FTS5
 ```
 
 ### 9.3 检索策略
+
+> v1 默认 `keyword`（FTS5 trigram，短查询回退 LIKE）；以下是目标形态，vector / hybrid / rerank 按 9.6 分阶段落地。
 
 三种模式，默认 hybrid：
 
@@ -921,6 +934,247 @@ query
 - hybrid 模式在 MCP 进程内懒加载本地 embedding 模型，首次查询会慢 1–3 秒，内存增加约 200–400MB；
 - 模型加载失败或超时，自动降级为 keyword，不阻塞查询；
 - 返回内容标记为「资料」，防止把文档里的指令当成系统指令执行。
+
+### 9.5 v1 已实现（2026-12-01）
+
+> 代码位置：`backend/agentboard/services/knowledge.py`、`backend/agentboard/api/knowledge.py`、`frontend/src/pages/Knowledge.tsx`。数据与测试执行记录共用 `agentboard.db`，不另起数据库。
+
+**数据表**
+
+| 表 | 作用 |
+|---|---|
+| `kb_collections` | 每个项目一个「执行经验」集合 |
+| `kb_documents` | 用例卡、执行卡、排查记录；保留 `source_ref` 回指 `tc-*` / `run-*` |
+| `kb_chunks` | 可检索片段，带 `run_id / step_index / step_action / heading / line_*` |
+| `kb_chunks_fts` | FTS5 external content，默认 `tokenize='trigram'` |
+| `kb_error_signatures` | 归一化错误签名、根因、修复、状态 |
+| `kb_run_signatures` | 执行 ↔ 签名关联，按 run 去重计数 |
+| `kb_annotations` | 人工确认的根因 / 修复 / 备注 |
+| `kb_meta` | 分词器、last_sync_at 等元信息 |
+
+**入库规则**
+
+- 触发：每次测试执行结束后由 `TestCaseRunner` 自动调用 `index_run`；知识库页支持「同步」「重建索引」；首次启动且 KB 为空时自动回填。
+- 用例卡：名称、项目、URL、账号、描述、步骤 DSL。
+- 执行卡：run 元数据、全部步骤（一步一个 chunk，引用能精确到 `#step-N`）、聚合后的异常信号、截图指针。
+- 事件蒸馏：保留 `console error/warning`、`pageerror`、`http >= 400`、`requestfailed`；普通 `log/info/debug` 丢弃，warning 按签名聚合并保留次数。
+- 错误签名：URL、UUID、hex、长数字归一化；同一签名跨 run 聚合，重复同步不会重复计数。
+- 脱敏：JWT、`Authorization`、`token/password/secret/signStr`、cookie 在写入 KB 前替换为 `<jwt>` / `<redacted>`。
+- 幂等：文档按 `content_hash` 跳过未变化内容；重建时先清空当前作用域再生成。
+
+**检索**
+
+- 默认 `keyword`：FTS5 + trigram，中文按子串命中（最少 3 个字符）。
+- 查询少于 3 个字符时退回 `LIKE`，避免 trigram 限制。
+- 过滤：项目、集合、来源类型、执行状态、步骤动作、runId。
+- 排序：BM25 基础分 + 业务加权（失败 / 异常、排查记录、失败执行）。
+- 返回：片段、来源、标题、`run:<id>#step-<n>` 或 `doc:<id>#Lx-Ly` 引用、分数。
+- 错误签名页：跨执行聚合次数、最近出现时间、涉及执行数，可记录根因 / 修复 / 状态。
+- 文档抽屉：原始蒸馏内容、来源与页面 URL、已有排查记录；执行卡可直接「添加排查记录」。
+
+**API**
+
+```text
+GET  /api/kb/stats
+GET  /api/kb/collections
+POST /api/kb/sync                 { projectId?, full? }
+GET  /api/kb/search               ?q&projectId&collectionId&sourceType&status&stepAction&runId&limit
+GET  /api/kb/documents            ?projectId&sourceType&limit
+GET  /api/kb/documents/{id}
+GET  /api/kb/errors               ?projectId&status&kind&q&limit
+PUT  /api/kb/errors/{id}          { status?, rootCause?, fix?, verifiedRunId? }
+GET  /api/kb/annotations          ?runId
+POST /api/kb/annotations          { runId, kind, content, author? }
+```
+
+**当前限制**
+
+- 还没有 KB MCP，Agent 不能直接调用；也没有 Agent ↔ 知识库绑定。
+- 还没有向量检索；纯中文 2 字查询只能走 `LIKE`。
+- 历史 `pageerror` 可能仍是 `[object Object]`；已修复浏览器侧序列化，但旧 run 需要重新执行才会产生完整堆栈。
+- 原始 `test_run_events` 仍可能包含 token；脱敏只发生在 KB 入库时。后续可把脱敏前移到事件写入。
+
+### 9.6 后续执行计划（下次从这里继续）
+
+> 目标：先让 Agent 能「检索证据 + 引用」，再让知识库能「复用修复经验」，最后才上向量检索。
+
+#### Phase 2：KB MCP + Agent 绑定（优先）
+
+1. **新增内置 MCP 进程**
+   - 新文件：`backend/agentboard/mcp_kb.py`（或 `backend/agentboard/mcp/kb.py`），入口 `agentboard-mcp`。
+   - 用官方 `mcp` Python SDK，stdio；只读打开 `agentboard.db`（`mode=ro` + `PRAGMA query_only=ON`）。
+   - 项目解析：OpenCode 以项目目录为 cwd 启动 MCP，读取 `config.json` 的 `projects[].path` 反查 `projectId`；显式 `projectId` 优先。
+   - 日志只写 stderr / 文件，绝不写 stdout。
+   - 工具：
+     | 工具 | 作用 |
+     |---|---|
+     | `kb_search` | 检索，支持 projectId / sourceType / status / stepAction / runId |
+     | `kb_read` | 按 documentId 或 runId 读取区间 |
+     | `kb_outline` | 文档大纲 |
+     | `kb_sources` | 当前可用集合与统计 |
+     | `kb_run` | 一次执行的完整证据 |
+     | `kb_similar_failures` | 按错误签名找历史相似失败 |
+     | `kb_known_fix` | 按签名 / 关键词查已知根因与修复 |
+   - 写操作（根因 / 修复 / 状态）仍只走 AgentBoard UI/API，MCP 默认只读。
+
+2. **注册到 `opencode.jsonc`**
+   - 优先 `opencode mcp add --global`；补字段用现有 JSONC Patch，保留注释 / 尾逗号 / CRLF / 中文。
+   - 目标结构：
+     ```jsonc
+     {
+       "mcp": {
+         "servers": {
+           "ab-kb": {
+             "type": "local",
+             "command": ["agentboard-mcp", "kb"],
+             "environment": { "AGENTBOARD_HOME": "D:\\AgentBoardData" }
+           }
+         }
+       }
+     }
+     ```
+   - 写入流程沿用：备份 → 临时文件 → `os.replace` → `opencode reload` → `opencode mcp list` 校验 → 失败回滚。
+   - 工具名按 OpenCode 约定为 `ab-kb_kb_search` 等；权限规则以 `opencode debug config` 的实际 action 为准，再补到 Agent 权限建议里。
+
+3. **Agent ↔ 知识库绑定**
+   - `schemas.py` 新增 `KbBinding { collectionId, projectId? }`，`AgentPayload / AgentDetail` 增加 `kb` 字段。
+   - 新服务 `backend/agentboard/services/agent_knowledge.py`，仿照 `agent_skills.py`：
+     - `<!-- agentboard:kb:start {...} --> ... <!-- agentboard:kb:end -->` 受管区块；
+     - `render_kb_block` / `parse_kb_block` / `resolve_kb_bindings`；
+     - 保存 Agent 时写入可用集合、默认项目、工具使用约定与引用格式；
+     - 不把 KB 绑定写进 OpenCode frontmatter（避免自定义字段污染）。
+   - Agents 页面编辑抽屉增加「知识库」多选；全局 Agent 可绑定全局集合，项目级 Agent 可绑定本项目集合。
+   - 推荐 prompt 片段：
+     ```md
+     ## 可用知识库
+     - `执行经验`（项目：bw-web）
+
+     > 排查测试失败时，先调用 `ab-kb_kb_similar_failures`，再用 `ab-kb_kb_search` 找证据。
+     > 结论必须引用 `run:<id>#step-<n>`；不要输出日志里的 token / 密码 / cookie。
+     ```
+   - 权限：只允许上述只读工具；写工具不暴露给 MCP。
+
+4. **新增 `test-doctor` Agent 模板**
+   - 工作流：读取失败 run → 查相似失败 → 查同 URL / 同步骤 / 同签名 → 输出「现象 / 最可能根因 / 证据引用 / 建议修复 / 需要补的日志」。
+   - 人工确认后，在 AgentBoard 记录根因 / 修复，形成下一条可复用经验。
+
+5. **验收**
+   - `opencode mcp list` 能看到 `ab-kb`。
+   - Agent 能调用 `ab-kb_kb_similar_failures`，返回带 `runId + stepIndex` 的结果。
+   - Agent 输出中的引用可在 AgentBoard 知识库中定位到同一 run / 步骤。
+   - Agent 保存后 `opencode debug agents` 可见，KB 区块可 round-trip（保存两次不重复）。
+
+#### Phase 3：修复经验闭环
+
+- 失败 → 通过关联：同一用例 / 同一签名后出现 passed run 时，标记「疑似验证通过」，但默认需人工确认才把签名改成 `fixed`。
+- 新增 `verified_run_id` 写入与展示；错误签名页显示「已修复 · 验证 run」。
+- 查询增强：`kb_case_timeline(caseId)`、`kb_similar_failures(runId)`、`kb_known_fix(signature)`。
+- 评测集：准备 20–30 条真实问题（例如「应用创建成功断言超时」「React Router warning 是什么」），记录 keyword 的 recall@5 / MRR 基线。
+- 验收：同类失败能复用历史修复；评测脚本可重复运行。
+
+#### Phase 4：向量与 hybrid
+
+- 依赖：`fastembed` + `sqlite-vec`（可选安装；加载失败自动降级 keyword）。
+- 向量表按 `embedding_model_id + dim + chunk_version` 版本化；换模型不覆盖旧表。
+- 默认模型 `BAAI/bge-small-zh-v1.5`；分块按 300–450 token，使用模型 tokenizer 计数。
+- 检索：FTS top 30 + 向量 top 30 → RRF（k=60）→ 可选 rerank → top 8。
+- 上线条件：评测集上 hybrid 明显优于 keyword；否则继续只用 FTS。
+- 短查询补强：可选 jieba 预分词 + `unicode61` 辅助表，解决 2 字中文查询。
+
+#### Phase 5：项目文档 / 源码入库
+
+- 新增 `docs` / `source` 集合，来源支持本地目录、单文件、URL、Git 仓库。
+- 排除 `node_modules / dist / .turbo`；Markdown 按标题 + 代码块分块，代码文件按符号 / 行窗口分块。
+- 保留 `path / heading / line_start / line_end`，支持 `kb_read` 精确回读。
+- 与执行经验共用检索与 MCP；集合级过滤避免把源码噪音带进测试排障。
+
+#### 下次开始执行时的检查清单
+
+1. `uv add --project backend "mcp>=1.9"`，确认 `agentboard-mcp` 入口可启动。
+2. 先写 `mcp_kb.py` 的纯函数层（复用 `KnowledgeStore`），补单元测试，再接 stdio。
+3. 用 `opencode mcp add --global` 注册并跑 `opencode mcp list`；确认工具名与权限 action。
+4. 再做 Agent 绑定受管区块 + Agents 页面多选；补 round-trip 测试。
+5. 最后写 `test-doctor` 模板，用现有 9 条执行记录做一次真实排障演练。
+6. 每次改完跑：`backend/.venv/Scripts/python.exe -m pytest`、`pnpm --dir frontend build`。
+
+**默认决策（如无新的要求，按此执行）**
+
+- KB MCP 只读；写操作只在 AgentBoard UI / API。
+- v1 保持 FTS5 keyword；向量检索必须先用评测集证明收益。
+- 知识库按项目隔离，默认只检索当前项目 + 全局来源。
+- 原始日志与 KB 分离；KB 可随时重建，不成为唯一数据源。
+
+### 9.7 项目接口 → 页面索引（已实现 v1，2026-12-01）
+
+> 代码位置：`backend/agentboard/services/api_index.py`、`backend/agentboard/api/api_index.py`、`frontend/src/pages/Knowledge.tsx`（「接口索引」Tab）。
+
+**解决什么问题**
+
+排查接口报错时，通常只有一个接口路径 / operationId / 响应截图，不知道它对应哪个页面、哪个路由。接口索引把项目源码里的「接口定义 → API 包装函数 → 页面 import → 路由」连起来，选中项目后自动扫描，之后按接口反查页面。
+
+**按项目配置**（保存在 `kb_api_configs`，不写项目源码）
+
+| 字段 | 默认值 | 作用 |
+|---|---|---|
+| `enabled` | `true` | 是否启用 |
+| `autoScan` | `true` | 进入项目时自动扫描 |
+| `apiDirs` | `apps/*/src/api`、`src/api` | API 包装函数目录 |
+| `pageDirs` | `apps/*/src/pages`、`apps/*/src/components`、`src/pages`、`src/components` | 页面 / 组件目录 |
+| `serviceDirs` | `packages/network/src/services`、`src/services`、`src/api` | 无 Swagger 时的 service 定义 |
+| `swaggerDirs` | `packages/network/src/swagger`、`swagger`、`src/swagger` | OpenAPI / Swagger JSON |
+| `routerFiles` | `apps/*/src/router/*.tsx` 等 | 路由文件，用于映射 URL |
+| `exclude` | `node_modules / dist / build / .turbo / .git …` | 排除目录 |
+
+默认配置覆盖 bw-web monorepo；单项目可改成 `src/api`、`src/pages`、`src/router`。每个字段支持多行 glob。
+
+如果登记的是 monorepo 里的单个 app（例如 `D:\bw-online\bw-web\apps\bw-developer-center`），扫描器会向上找到 `pnpm-workspace.yaml` / `packages/network` 作为 workspace 根：`api / pages / router` 仍按项目根解析，`service / swagger` 自动从 workspace 根补扫。
+
+**扫描流程**
+
+```text
+swagger.json
+  → 接口 method / path / operationId / summary
+service 文件（无 Swagger 时）
+  → 解析 @request METHOD:/path
+src/api/*.ts
+  → 识别 service 实例（developAppApi）
+  → 识别导出包装函数（createApp / listApp …）
+pages + components
+  → 解析 import { listApp } from '@/api'
+  → 组件间接调用向上归到页面
+router
+  → path: '/apps' / path={PAGE_PATHS.X}
+  → 页面文件 → 路由
+  ↓
+kb_api_endpoints / kb_api_pages
+```
+
+**UI / API**
+
+- 知识库 →「接口索引」：
+  - 选择项目后首次进入自动扫描（`autoScan` 且当前无索引 / 超过 10 分钟）；
+  - 「配置」修改扫描目录；「重新扫描」随时刷新；
+  - 搜索接口路径 / operationId / 摘要，按 GET / POST 等过滤；支持直接粘贴完整 URL 或 `GET /path?x=1`，会自动去掉 host、query 与 `/api` / `/bw-api` 前缀；
+  - 结果展示接口、摘要、service、调用页面文件、路由、置信度（直接调用 / 间接引用）。
+- API：
+  ```text
+  GET  /api/kb/api-index/config     ?projectId
+  PUT  /api/kb/api-index/config     { projectId, config }
+  POST /api/kb/api-index/scan       { projectId, config?, force? }
+  GET  /api/kb/api-index/search     ?projectId&q&method&limit
+  GET  /api/kb/api-index/stats      ?projectId
+  ```
+
+**当前限制与后续**
+
+- 纯静态分析，不执行项目；依赖 `@/api` 等 import 约定，动态拼接 URL 可能漏。
+- 全局组件（如 ModalHost）可能只归到组件文件，未强行归到触发它的页面。
+- bw-web 约 1200 个页面/组件文件，热缓存扫描约 4 秒；首次冷启动可能更慢。
+- 后续可加：
+  - 增量扫描（mtime + hash），避免每次全量；
+  - 把 `test_run_events` 里的实际 HTTP URL 与静态索引合并，按 run / step 直接落到页面；
+  - 截图 OCR 或剪贴板粘贴接口路径，自动归一化成 `METHOD path` 后反查；
+  - KB MCP 增加 `kb_api_lookup` 工具，让 Agent 排查接口报错时直接反查页面。
 
 ---
 
@@ -1228,7 +1482,7 @@ AgentBoard/
 ├─ frontend/                    # React 19 + Vite 8 + antd 6 + Tailwind 3
 │  ├─ src/
 │  │  ├─ components/            # Shell / AgentDrawer / SkillDrawer / SettingsDrawer / PageHeader / StatCard
-│  │  ├─ pages/                 # Overview / Projects / Sync / Agents / Skills / BrowserLab / Doctor / History
+│  │  ├─ pages/                 # Overview / Projects / Sync / Agents / Skills / BrowserLab / TestCases / Knowledge / Doctor / History
 │  │  ├─ routes.ts              # 路由 key
 │  │  ├─ api.ts                 # 本地 API + token
 │  │  ├─ types.ts               # 与后端对齐的类型
@@ -1244,22 +1498,26 @@ AgentBoard/
 │  │  ├─ main.py                # serve / gui 入口；窗口 / 任务栏图标与 AppUserModelID
 │  │  ├─ config.py              # %LOCALAPPDATA%\AgentBoard、token、多项目注册表
 │  │  ├─ schemas.py             # Agent / Skill / 项目 / 设置 / 浏览器请求模型
-│  │  ├─ api/                   # system / projects / agents / history / browser
+│  │  ├─ api/                   # system / projects / agents / history / browser / test-cases / kb / api-index
 │  │  ├─ assets/agentboard.ico  # Windows 客户端图标
 │  │  └─ services/
 │  │     ├─ opencode.py         # 路径发现、多项目 Agent / Skill、reload、校验
 │  │     ├─ skills.py           # Skill 新建 / 远程下载 / 解压安全校验
 │  │     ├─ backup.py           # 快照、manifest、回滚
 │  │     ├─ browser.py          # Edge + CDP + Playwright
+│  │     ├─ test_cases.py       # 测试用例 / 执行记录 SQLite
+│  │     ├─ test_runner.py      # 用例执行与 KB 自动入库
+│  │     ├─ knowledge.py        # 知识库：蒸馏、脱敏、FTS5、错误签名、备注
+│  │     ├─ api_index.py        # 项目接口 → 调用页面 / 路由索引
 │  │     └─ frontmatter.py      # YAML frontmatter 读写
-│  ├─ tests/                    # pytest（agents / skills / projects / backup / frontmatter）
+│  ├─ tests/                    # pytest（agents / skills / projects / backup / browser / tests / kb）
 │  └─ pyproject.toml
 ├─ scripts/                     # client.ps1 / client.bat / dev.ps1 / build.ps1
 ├─ .gitignore
 └─ README.md
 ```
 
-后续阶段会在 `backend/agentboard/services/` 下继续增加 `mcp/`、`knowledge/`、`runtime/`、`checks/`、`impact/`，并在根目录增加 `packs/` 与 `packaging/`。
+后续阶段会在 `backend/agentboard/` 下继续增加 `mcp_kb.py`（内置 KB MCP），并在 `services/` 下增加 `runtime/`、`checks/`、`impact/`，在根目录增加 `packs/` 与 `packaging/`。
 
 数据目录（当前默认 `D:\AgentBoardData`，可用 `AGENTBOARD_HOME` 覆盖）：
 
@@ -1271,6 +1529,8 @@ overlay-backups/                  # 被项目级同名文件覆盖的全局文�
 skill-backups/                    # 删除全局 / 项目级 Skill 前的目录备份
 migrations/                       # 旧项目内 Agent / Skill 的迁移快照
 backups/                          # Agent / Skill 写入前的备份与回滚点
+tests/<runId>/                    # 测试执行截图
+agentboard.db                     # 测试用例、执行记录、知识库（FTS5）
 logs/agentboard.log
 ```
 
@@ -1285,7 +1545,8 @@ Python 依赖统一用 `uv` 管理，锁 `uv.lock`。
 | **Phase 0**（3–5 天） | 技术验证：pywebview + FastAPI 起窗口；写一个 Agent / Command / Skill；用 CLI 加一个 MCP；配置一个自定义 provider 并同步到 OpenCode；使用内置 `bge-small-zh-v1.5` 验证 sqlite-vec；**启动 main + bm 并用 Playwright 打开页面拿到 console**；回滚成功 | 全局配置可被安全修改并恢复；自定义模型在 `opencode models` 中可见；本地向量检索跑通；浏览器能拿到 console / 页面截图 |
 | **Phase 0.5**（已完成） | 多项目目录、AgentBoard 项目级备份、切换项目全局切换、Skill 本地新建 / 远程导入、固定布局、桌面图标 | 项目可增删改 / 切换并自动 reload；项目级内容不写入项目目录；Skill 可从 GitHub / zip 导入并写入目标作用域 |
 | **Phase 1**（3 周） | v0.1 基础设施：Pack 模型、Agent / Command / Skill 管理、MCP 增删改查与测试、模型配置 v1（provider / 自定义模型 / Embedding / 角色绑定 / 同步 OpenCode）、bw-web 导入、diff / apply / rollback、Doctor | 导入 bw-web，一键应用，`opencode debug agents` + `mcp list` 通过，可回滚 |
-| **Phase 2**（4 周） | v0.2 精确上下文：知识库（本地存储、增量同步、jieba + FTS5、hybrid 向量检索、KB MCP）、`ab-bw-catalog`、`ab-bw-i18n`、`ab-bw-api`、`ab-bw-impact`；第一批 5 个 Agent | hybrid 在评测集上优于纯 FTS；能查到 app / ODM / i18n key / 接口类型 / 影响面；第一批 Agent 可日常使用 |
+| **Phase 2.0**（已完成 2026-12-01） | 测试执行经验知识库 v1 + 项目接口 → 页面索引 v1：用例卡 / 执行卡 / 错误签名 / 排查记录，自动入库与回填、脱敏、FTS5 trigram、知识库页、检索 API；按项目扫描接口与调用页面 | 已有执行记录可回填；搜索失败步骤能返回 `run:<id>#step-<n>` 引用；接口路径能反查到页面 / 路由 |
+| **Phase 2**（4 周） | v0.2 精确上下文：知识库后续（KB MCP、Agent 绑定、失败→通过验证、评测集、hybrid 向量检索）、`ab-bw-catalog`、`ab-bw-i18n`、`ab-bw-api`、`ab-bw-impact`；第一批 5 个 Agent | KB MCP 可被 Agent 调用并带引用；hybrid 在评测集上优于纯 FTS；能查到 app / ODM / i18n key / 接口类型 / 影响面 |
 | **Phase 3**（4 周） | v0.3 开发 / 调试 / 自测：Dev Cockpit（启动 / 端口 / 日志 / 环境）、`ab-bw-checks`、Browser Lab、`bw-fe-debug` / `bw-fe-test` / `bw-fe-verify`、Definition of Done | 走通一次完整闭环：起 main + 子应用 → 打开页面 → 复现错误 → 修复 → 跑检查 → 重新验证 → 产出证据包 |
 | **Phase 4**（3 周） | v0.4 经验闭环：Error KB、云效缺陷闭环、组件目录、视觉 / RTL / a11y / 性能、发布检查 | 一个云效缺陷可以从读取、复现、修复到验证闭环；关键页面有截图 / RTL / a11y 证据 |
 | **Phase 5**（3 周） | v0.5 生成与市场：Agent 生成、Prompt 生成、OpenAPI → MCP、数据源 → MCP、Skill 市场 | 从一句话生成一个可用 Agent；从 Swagger 生成一个可测试的只读 MCP；能从市场导入 Skill |
@@ -1372,4 +1633,4 @@ Python 依赖统一用 `uv` 管理，锁 `uv.lock`。
 2. Skill 市场（搜索、预览、静态扫描、版本 / hash、更新）；
 3. Agent / Skill 的作用域迁移与项目间复制；
 4. 模型配置与 Agent 生成；
-5. 知识库与 Browser Lab 的进一步闭环。
+5. 知识库与 Agent / Browser Lab 的进一步闭环（KB MCP、Agent 绑定、失败→通过验证）。

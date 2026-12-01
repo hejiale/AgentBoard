@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   AppstoreOutlined,
-  BugOutlined,
+  BookOutlined,
+  ExperimentOutlined,
   FileTextOutlined,
   FolderOpenOutlined,
   HistoryOutlined,
@@ -21,10 +22,11 @@ import Sync from '../pages/Sync';
 import Agents from '../pages/Agents';
 import Skills from '../pages/Skills';
 import BrowserLab from '../pages/BrowserLab';
+import TestCases from '../pages/TestCases';
+import Knowledge from '../pages/Knowledge';
 import Doctor from '../pages/Doctor';
 import History from '../pages/History';
 import SettingsDrawer from './SettingsDrawer';
-import { formatVersion, shortPath } from '../utils';
 
 const ROUTES: Record<RouteKey, { label: string; hint: string; sub: string }> = {
   overview: { label: '概览', hint: 'STATUS', sub: '本机 OpenCode 与工作台状态' },
@@ -32,7 +34,9 @@ const ROUTES: Record<RouteKey, { label: string; hint: string; sub: string }> = {
   sync: { label: '同步', hint: 'PROJECT SYNC', sub: '把项目内 Agent / Skill 同步到项目备份' },
   agents: { label: 'Agents', hint: 'MARKDOWN', sub: '生成、编辑并校验 Agent 文件' },
   skills: { label: 'Skills', hint: 'SKILL.MD', sub: '全局与项目级 Skill' },
-  browser: { label: '调试台', hint: 'EDGE · CDP', sub: '外部浏览器打开页面，收集 console / 网络 / 截图' },
+  browser: { label: '调试台', hint: 'EDGE · CDP', sub: '自动登录并巡检页面，接口报错才截图' },
+  tests: { label: '测试用例', hint: 'TEST CASES', sub: '按项目维护用例与执行流程' },
+  knowledge: { label: '知识库', hint: 'KB · SQLITE', sub: '执行记录、错误签名与检索测试台' },
   history: { label: '历史', hint: 'BACKUPS', sub: '每次写入前的快照与回滚点' },
   doctor: { label: '环境体检', hint: 'DOCTOR', sub: 'OpenCode 与运行环境检查' },
 };
@@ -43,7 +47,8 @@ const NAV: { key: RouteKey; icon: ReactNode }[] = [
   { key: 'sync', icon: <SyncOutlined /> },
   { key: 'agents', icon: <RobotOutlined /> },
   { key: 'skills', icon: <FileTextOutlined /> },
-  { key: 'browser', icon: <BugOutlined /> },
+  { key: 'tests', icon: <ExperimentOutlined /> },
+  { key: 'knowledge', icon: <BookOutlined /> },
   { key: 'history', icon: <HistoryOutlined /> },
   { key: 'doctor', icon: <MedicineBoxOutlined /> },
 ];
@@ -96,6 +101,10 @@ export default function Shell({ session, onSessionRefresh }: Props) {
         return <Skills session={session} />;
       case 'browser':
         return <BrowserLab session={session} />;
+      case 'tests':
+        return <TestCases session={session} />;
+      case 'knowledge':
+        return <Knowledge session={session} />;
       case 'history':
         return <History />;
       case 'doctor':
@@ -153,27 +162,12 @@ export default function Shell({ session, onSessionRefresh }: Props) {
           })}
         </nav>
 
-        <div className="shrink-0 px-4 pb-4 pt-6">
-          <div className="rounded-lg border border-white/[0.08] bg-white/[0.035] px-3 py-3">
-            <div className="flex items-center justify-between">
-              <span className="mono-label text-[8px] text-[#6f857c]">OpenCode</span>
-              <span className="h-1.5 w-1.5 rounded-full bg-[#7fd3b6]" />
-            </div>
-            <div className="mt-1.5 text-[12px] text-[#e9e4d8]">
-              {session.version ? formatVersion(session.version) : '未检测到'}
-            </div>
-            <div
-              className="mt-2 truncate text-[11px] text-[#8ba196]"
-              title={session.referenceRoot || '全局模式'}
-            >
-              {session.referenceRoot ? `项目 ${shortPath(session.referenceRoot, 1)}` : '全局模式'}
-            </div>
-          </div>
+        <div className="shrink-0 px-4 pb-4 pt-4">
           <Button
             block
             ghost
             icon={<SettingOutlined />}
-            className="mt-3 !border-white/15 !text-[#c8d5cf] hover:!border-white/30 hover:!text-white"
+            className="!border-white/15 !text-[#c8d5cf] hover:!border-white/30 hover:!text-white"
             onClick={() => setSettingsOpen(true)}
           >
             设置

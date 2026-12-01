@@ -44,7 +44,6 @@ type DrawerState =
 export default function Agents({ session, createSignal }: Props) {
   const { message, modal } = AntApp.useApp();
   const [agents, setAgents] = useState<AgentSummary[]>([]);
-  const [models, setModels] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [scope, setScope] = useState<'all' | Scope>('all');
   const [projectFilter, setProjectFilter] = useState<string>('all');
@@ -66,9 +65,6 @@ export default function Agents({ session, createSignal }: Props) {
 
   useEffect(() => {
     load();
-    api<{ models: string[] }>('/models')
-      .then((data) => setModels(data.models))
-      .catch(() => setModels([]));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -165,32 +161,26 @@ export default function Agents({ session, createSignal }: Props) {
       dataIndex: 'id',
       width: 300,
       render: (_value, record) => (
-        <div className="flex items-start gap-2.5">
-          <span
-            className="mt-1.5 h-2 w-2 shrink-0 rounded-full"
-            style={{ background: record.color || '#9aa8a1' }}
-          />
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="ab-code truncate text-[12.5px] font-semibold text-ink">
-                {record.id}
-              </span>
-              <Tag
-                variant="filled"
-                color={record.mode === 'subagent' ? 'gold' : 'green'}
-                className="!m-0 !text-[10px]"
-              >
-                {record.mode}
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <span className="ab-code truncate text-[12.5px] font-semibold text-ink">
+              {record.id}
+            </span>
+            <Tag
+              variant="filled"
+              color={record.mode === 'subagent' ? 'gold' : 'green'}
+              className="!m-0 !text-[10px]"
+            >
+              {record.mode}
+            </Tag>
+            {record.skillCount > 0 && (
+              <Tag variant="filled" color="blue" className="!m-0 !text-[10px]">
+                {record.skillCount} skills
               </Tag>
-              {record.skillCount > 0 && (
-                <Tag variant="filled" color="blue" className="!m-0 !text-[10px]">
-                  {record.skillCount} skills
-                </Tag>
-              )}
-            </div>
-            <div className="mt-0.5 truncate text-[11px] text-muted" title={record.path}>
-              {shortPath(record.path, 2)}
-            </div>
+            )}
+          </div>
+          <div className="mt-0.5 truncate text-[11px] text-muted" title={record.path}>
+            {shortPath(record.path, 2)}
           </div>
         </div>
       ),
@@ -245,6 +235,7 @@ export default function Agents({ session, createSignal }: Props) {
       key: 'actions',
       width: 92,
       align: 'right',
+      fixed: 'right',
       render: (_value, record) => (
         <Space size={0}>
           <Button
@@ -377,7 +368,6 @@ export default function Agents({ session, createSignal }: Props) {
         scope={drawer.open ? drawer.scope : 'global'}
         projectId={drawer.open ? drawer.projectId : undefined}
         agentId={drawer.open ? drawer.id : undefined}
-        models={models}
         projects={projects}
         activeProjectId={activeProjectId}
         onClose={() => setDrawer({ open: false })}

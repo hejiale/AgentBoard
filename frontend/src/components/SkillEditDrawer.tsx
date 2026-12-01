@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
 import { App as AntApp, Button, Drawer, Form, Input, Spin, Tag } from 'antd';
 import { RobotOutlined } from '@ant-design/icons';
-import { api, postJson, putJson } from '../api';
+import { api, putJson } from '../api';
 import type { SkillDetail, SkillItem, SkillSaveResult } from '../types';
+import { useGenerationJob } from '../hooks/useGenerationJob';
+import GenerationLogModal from './GenerationLogModal';
 
 interface Props {
   open: boolean;
@@ -16,13 +18,28 @@ export default function SkillEditDrawer({ open, skill, onClose, onSaved }: Props
   const [form] = Form.useForm();
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [generating, setGenerating] = useState(false);
+  const [logOpen, setLogOpen] = useState(false);
   const [detail, setDetail] = useState<SkillDetail | null>(null);
+  const {
+    job: generationJob,
+    running: generating,
+    start: startGeneration,
+    reset: resetGeneration,
+  } = useGenerationJob({
+    kind: 'skill',
+    onDone: (job) => {
+      form.setFieldsValue({ body: job.markdown ?? '' });
+      message.success('AI 已优化正文，请检查后保存');
+    },
+    onError: (content) => message.error(content),
+  });
 
   useEffect(() => {
     if (!open || !skill) return;
     setLoading(true);
     setDetail(null);
+    resetGeneration();
+    setLogOpen(false);
     form.resetFields();
     const params = new URLSearchParams({ scope: skill.scope, dir: skill.dir });
     if (skill.projectId) params.set('projectId', skill.projectId);
@@ -38,7 +55,7 @@ export default function SkillEditDrawer({ open, skill, onClose, onSaved }: Props
       })
       .catch((err: Error) => message.error(err.message))
       .finally(() => setLoading(false));
-  }, [open, skill, form, message]);
+  }, [open, skill, form, message, resetGeneration]);
 
   const generateBody = async () => {
     const descriptionZh = String(form.getFieldValue('descriptionZh') ?? '').trim();
@@ -47,26 +64,18 @@ export default function SkillEditDrawer({ open, skill, onClose, onSaved }: Props
       message.warning('请先填写中文或英文描述');
       return;
     }
-    setGenerating(true);
-    const messageKey = 'skill-edit-generate';
-    message.loading({
-      key: messageKey,
-      content: 'AI 正在优化正文，请稍候…',
-      duration: 0,
-    });
+    if (generating) return;
     try {
-      const result = await postJson<{ markdown: string }>('/skills/generate', {
+      await startGeneration({
         name: form.getFieldValue('name') ?? '',
         description,
         descriptionZh,
         body: String(form.getFieldValue('body') ?? ''),
       });
-      form.setFieldsValue({ body: result.markdown });
-      message.success({ key: messageKey, content: 'AI 已优化正文，请检查后保存' });
+      setLogOpen(true);
     } catch (err) {
-      message.error({ key: messageKey, content: (err as Error).message });
-    } finally {
-      setGenerating(false);
+      setLogOpen(false);
+      message.error((err as Error).message);
     }
   };
 
@@ -100,6 +109,7 @@ export default function SkillEditDrawer({ open, skill, onClose, onSaved }: Props
   };
 
   return (
+    <>
     <Drawer
       title={
         <div className="flex items-center gap-2">
@@ -171,6 +181,16 @@ export default function SkillEditDrawer({ open, skill, onClose, onSaved }: Props
                 >
                   AI 生成 / 优化
                 </Button>
+                <Button
+                  type="link"
+                  size="small"
+                  disabled={!generationJob}
+                  onClick={() => setLogOpen(true)}
+                  title={generationJob ? '查看本次 AI 生成过程' : '生成完成后可查看'}
+                  className="!px-0 !text-[11px]"
+                >
+                  查看
+                </Button>
               </span>
             }
             name="body"
@@ -182,5 +202,11 @@ export default function SkillEditDrawer({ open, skill, onClose, onSaved }: Props
         </Form>
       </Spin>
     </Drawer>
+    <GenerationLogModal
+      open={logOpen}
+      log={generationJob}
+      onClose={() => setLogOpen(false)}
+    />
+    </>
   );
 }

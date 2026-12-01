@@ -51,6 +51,8 @@ class Settings:
         self.shots_dir = self.home / "shots"
         self.profile_dir = self.home / "browser-profile"
         self.logs_dir = self.home / "logs"
+        self.tests_dir = self.home / "tests"
+        self.db_path = self.home / "agentboard.db"
 
         for folder in (
             self.home,
@@ -58,6 +60,7 @@ class Settings:
             self.shots_dir,
             self.profile_dir,
             self.logs_dir,
+            self.tests_dir,
         ):
             folder.mkdir(parents=True, exist_ok=True)
 

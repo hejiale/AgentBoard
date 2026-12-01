@@ -7,7 +7,9 @@ import logging
 import os
 import shutil
 import subprocess
+import threading
 import time
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -31,6 +33,7 @@ from agentboard.services.skills import (
     validate_dir_name,
     write_skill_markdown,
 )
+from agentboard.services.test_steps import normalize_steps
 
 log = logging.getLogger("agentboard.opencode")
 
@@ -42,8 +45,19 @@ class OpenCodeNotFound(RuntimeError):
     pass
 
 
+class GenerationError(ValueError):
+    """AI generation failed, with the raw CLI process attached for inspection."""
+
+    def __init__(self, message: str, log: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.log = log
+
+
 def run_cli(
-    args: list[str], cwd: Path | None = None, timeout: int = 60
+    args: list[str],
+    cwd: Path | None = None,
+    timeout: int = 60,
+    on_line: Callable[[str, str], None] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     exe = shutil.which("opencode")
     if not exe:
@@ -51,20 +65,116 @@ def run_cli(
     cmd = [exe, *args]
     if exe.lower().endswith((".cmd", ".bat")):
         cmd = ["cmd", "/c", *cmd]
+    if on_line is None:
+        try:
+            return subprocess.run(
+                cmd,
+                check=False,
+                cwd=str(cwd) if cwd else None,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+                creationflags=CREATE_NO_WINDOW,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(f"opencode 执行超时（{timeout}s）") from exc
+
+    stdout_parts: list[str] = []
+    stderr_parts: list[str] = []
+
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(cwd) if cwd else None,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+        creationflags=CREATE_NO_WINDOW,
+    )
+
+    def read_stream(stream: Any, parts: list[str], name: str) -> None:
+        try:
+            for line in iter(stream.readline, ""):
+                parts.append(line)
+                try:
+                    on_line(name, line)
+                except Exception:  # noqa: BLE001 - logging must not kill the reader
+                    pass
+        finally:
+            stream.close()
+
+    readers = [
+        threading.Thread(
+            target=read_stream,
+            args=(proc.stdout, stdout_parts, "stdout"),
+            daemon=True,
+        ),
+        threading.Thread(
+            target=read_stream,
+            args=(proc.stderr, stderr_parts, "stderr"),
+            daemon=True,
+        ),
+    ]
+    for reader in readers:
+        reader.start()
+
     try:
-        return subprocess.run(
-            cmd,
-            check=False,
-            cwd=str(cwd) if cwd else None,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-            creationflags=CREATE_NO_WINDOW,
-        )
+        returncode = proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(f"opencode {' '.join(args)} 超时（{timeout}s）") from exc
+        proc.kill()
+        proc.wait()
+        for reader in readers:
+            reader.join(timeout=2)
+        raise RuntimeError(f"opencode 执行超时（{timeout}s）") from exc
+
+    for reader in readers:
+        reader.join(timeout=5)
+    return subprocess.CompletedProcess(
+        cmd, returncode, "".join(stdout_parts), "".join(stderr_parts)
+    )
+
+
+def _prepare_cli_prompt(prompt: str, limit: int = 6_000) -> str:
+    """Flatten and escape a prompt for the Windows ``opencode.cmd`` shim."""
+
+    # opencode on Windows is a .cmd wrapper: multi-line arguments get split
+    # by cmd.exe, so keep the whole prompt on one line.
+    text = "；".join(part.strip() for part in prompt.splitlines() if part.strip())
+    # Neutralize characters that cmd.exe would otherwise interpret.
+    text = (
+        text.replace('"', '“')
+        .replace("&", "＆")
+        .replace("|", "｜")
+        .replace("<", "＜")
+        .replace(">", "＞")
+        .replace("^", "＾")
+        .replace("%", "％")
+    )
+    if len(text) > limit:
+        text = text[:limit] + "…"
+    return text
+
+
+def _generation_log(
+    command: str,
+    cwd: Path,
+    prompt: str,
+    proc: subprocess.CompletedProcess[str],
+    duration_ms: int,
+) -> dict[str, Any]:
+    return {
+        "command": command,
+        "cwd": str(cwd),
+        "prompt": prompt,
+        "stdout": proc.stdout or "",
+        "stderr": proc.stderr or "",
+        "exitCode": proc.returncode,
+        "durationMs": duration_ms,
+    }
 
 
 def _version_of(command: str) -> str | None:
@@ -570,6 +680,25 @@ class OpenCodeService:
         project = self.require_project(project_id)
         return project["id"]
 
+    def _original_agent_target(
+        self, payload: dict[str, Any], agent_id: str
+    ) -> tuple[Path | None, str | None, str | None]:
+        original_scope = payload.get("originalScope")
+        if original_scope not in {"global", "project"}:
+            return None, None, None
+        original_project_id = payload.get("originalProjectId")
+        if original_scope == "project":
+            original_project_id = self._resolve_project_id(
+                "project", original_project_id
+            )
+        else:
+            original_project_id = None
+        return (
+            self._target(agent_id, original_scope, original_project_id),
+            original_scope,
+            original_project_id,
+        )
+
     def agent_skill_options(
         self, scope: str, project_id: str | None = None
     ) -> list[dict[str, Any]]:
@@ -823,10 +952,20 @@ class OpenCodeService:
         target = self._target(payload["id"], payload["scope"], project_id)
         existing = target.exists()
 
+        old_target, old_scope, old_project_id = self._original_agent_target(
+            payload, payload["id"]
+        )
+        moving = bool(
+            old_target is not None
+            and old_target.exists()
+            and old_target.resolve() != target.resolve()
+        )
+
         raw_body = payload.get("body") or ""
         body_items, clean_body = parse_skills_block(raw_body)
         # The file is the source of truth for what was linked before this save.
-        old_items = self._agent_skill_state(target) if existing else body_items
+        state_path = old_target if moving and old_target else target
+        old_items = self._agent_skill_state(state_path) if state_path.exists() else body_items
         selected = payload.get("skills")
         if selected is None:
             selected = body_items
@@ -842,6 +981,12 @@ class OpenCodeService:
         warnings = self._warnings(
             payload, existing, permissions=meta["permissions"], skills=skills
         )
+        if moving and old_scope and not self._is_owned(
+            self.backups.owned(), old_scope, payload["id"], old_project_id
+        ):
+            warnings.append(
+                "原 Agent 文件不是 AgentBoard 创建的，移动前会先备份；请确认不会丢失手写内容"
+            )
         return {
             "markdown": dump_agent_markdown(meta, body),
             "path": str(target),
@@ -900,31 +1045,61 @@ class OpenCodeService:
         scope = payload["scope"]
         project_id = self._resolve_project_id(scope, payload.get("projectId"))
         target = self._target(agent_id, scope, project_id)
+        old_target, old_scope, old_project_id = self._original_agent_target(
+            payload, agent_id
+        )
+        moving = bool(
+            old_target is not None
+            and old_target.exists()
+            and old_target.resolve() != target.resolve()
+        )
         if scope == "global":
             overlay_agents, _ = self._overlay_managed()
             if target.resolve() in overlay_agents:
-                raise ValueError(
-                    "该 Agent ID 当前被活动项目的项目级备份占用，请切换项目或换一个 ID。"
+                can_take_over = (
+                    moving
+                    and old_scope == "project"
+                    and old_project_id == self.settings.active_project_id
                 )
+                if not can_take_over:
+                    raise ValueError(
+                        "该 Agent ID 当前被活动项目的项目级备份占用，请切换项目或换一个 ID。"
+                    )
         preview = self.preview_agent(payload)
         target.parent.mkdir(parents=True, exist_ok=True)
 
         owned_key = self._owned_key(scope, agent_id, project_id)
         project = self.settings.project_by_id(project_id) if scope == "project" else None
         label = f"{project['name']}:{agent_id}" if project else f"global:{agent_id}"
+        snapshot_paths = [target]
+        if moving and old_target is not None:
+            snapshot_paths.append(old_target)
         snapshot = self.backups.snapshot(
-            [target],
+            snapshot_paths,
             "save-agent",
             label,
             owned_key=(scope, owned_key),
         )
 
-        tmp = target.with_name(target.name + ".agentboard.tmp")
-        tmp.write_text(preview["markdown"], encoding="utf-8", newline="\n")
-        os.replace(tmp, target)
-
         active = scope == "global" or self.settings.active_project_id == project_id
         try:
+            if moving and old_target is not None:
+                old_target.unlink()
+                active_project = self.settings.active_project_id
+                refresh_overlay = bool(
+                    active_project
+                    and (
+                        (old_scope == "project" and old_project_id == active_project)
+                        or (scope == "project" and project_id == active_project)
+                    )
+                )
+                if refresh_overlay:
+                    self.activate_project(active_project, adopt=False)
+
+            tmp = target.with_name(target.name + ".agentboard.tmp")
+            tmp.write_text(preview["markdown"], encoding="utf-8", newline="\n")
+            os.replace(tmp, target)
+
             if scope == "project" and active:
                 reload_result = self.activate_project(project_id, adopt=False)
             elif scope == "global":
@@ -934,24 +1109,31 @@ class OpenCodeService:
             visible = self._agent_visible(agent_id, project_id) if active else True
         except Exception:
             self.backups.rollback(snapshot["id"])
-            if scope == "project" and active:
+            active_project = self.settings.active_project_id
+            if active_project:
                 try:
-                    self.activate_project(project_id, adopt=False)
+                    self.activate_project(active_project, adopt=False)
                 except Exception:  # noqa: BLE001
                     pass
             raise
 
         if not visible:
             self.backups.rollback(snapshot["id"])
-            if scope == "project" and active:
+            active_project = self.settings.active_project_id
+            if active_project:
                 try:
-                    self.activate_project(project_id, adopt=False)
+                    self.activate_project(active_project, adopt=False)
                 except Exception:  # noqa: BLE001
                     pass
             raise ValueError(
                 "写入后 OpenCode 未发现该 Agent，已自动回滚。"
                 f"请检查 frontmatter 与 opencode reload 输出：{reload_result.get('output', '')[:300]}"
             )
+
+        if moving and old_scope:
+            old_key = self._owned_key(old_scope, agent_id, old_project_id)
+            if (old_scope, old_key) != (scope, owned_key):
+                self.backups.unmark_owned(old_scope, old_key)
 
         return {
             "ok": True,
@@ -1269,7 +1451,7 @@ class OpenCodeService:
             "verified": active or scope == "global",
         }
 
-    def _parse_skill_generation_output(self, output: str) -> str:
+    def _parse_text_output(self, output: str) -> str:
         texts: list[str] = []
         for line in output.splitlines():
             line = line.strip()
@@ -1293,9 +1475,119 @@ class OpenCodeService:
             if lines and lines[-1].strip() == "```":
                 lines = lines[:-1]
             markdown = "\n".join(lines).strip()
+        if markdown.startswith("---"):
+            _, body, had_frontmatter = split_frontmatter(markdown)
+            if had_frontmatter:
+                markdown = body.strip()
         return markdown
 
-    def generate_skill_markdown(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def generate_agent_markdown(
+        self,
+        payload: dict[str, Any],
+        *,
+        on_start: Callable[[str, Path, str], None] | None = None,
+        on_line: Callable[[str, str], None] | None = None,
+    ) -> dict[str, Any]:
+        agent_id = str(payload.get("id") or "").strip()
+        description = str(payload.get("description") or "").strip()
+        if not description:
+            raise ValueError("请先填写 Agent 描述，再让 AI 生成 System Prompt")
+
+        scope = str(payload.get("scope") or "global")
+        project_id = self._resolve_project_id(scope, payload.get("projectId"))
+        mode = str(payload.get("mode") or "primary")
+        current_body = str(payload.get("body") or "").strip()
+        if len(current_body) > 4_000:
+            current_body = current_body[:4_000] + "…（已截断）"
+
+        skills, _ = self.resolve_agent_skills(
+            scope,
+            project_id,
+            payload.get("skills") or [],
+            strict=True,
+        )
+        project = self.settings.project_by_id(project_id) if project_id else None
+        scope_label = (
+            "全局"
+            if scope == "global"
+            else f"项目级（{(project or {}).get('name') or project_id}）"
+        )
+
+        skill_lines: list[str] = []
+        for skill in skills:
+            runtime_id = skill["runtimeId"]
+            name = str(skill.get("name") or "").strip()
+            description_text = " ".join(
+                str(skill.get("descriptionZh") or skill.get("description") or "").split()
+            )
+            if len(description_text) > 240:
+                description_text = description_text[:240] + "…"
+            line = f"- `{runtime_id}`"
+            if name and name != runtime_id:
+                line += f"（{name}）"
+            if description_text:
+                line += f"：{description_text}"
+            skill_lines.append(line)
+        skill_block = "\n".join(skill_lines) or "无（不要引用任何 Skill）"
+
+        prompt = f"""你是 OpenCode Agent 提示词编写助手。请根据下面的需求，生成 Agent 的 system prompt（Markdown 正文）。
+
+严格要求：
+1. 只输出 Markdown 正文，不要 YAML frontmatter（不要输出 ---），不要用代码围栏包裹全文，不要解释你的过程。
+2. 使用中文，结构清晰。建议包含：角色与职责、工作顺序、边界与禁止事项、输出与验证要求，可按需取舍。
+3. 只允许引用下面列出的 Skill ID；需要时说明在什么场景调用哪个 Skill。不要编造未列出的 Skill、命令、路径、API 或字段。
+4. 不要复制 Skill 的完整步骤；Skill 正文由 OpenCode 运行时按需加载，这里只说明何时使用。
+5. 不要写 permissions、模型、颜色、可见性等配置；这些由 AgentBoard 单独生成。
+6. 不要调用任何工具，不要读取文件，直接根据需求生成。
+7. 如果提供了“当前正文”，在保留有效信息的基础上优化结构、去重、补全边界；如果没有，则从描述生成。
+8. 不要提及 Plan 模式、工具限制或“无法写入文件”。
+9. 不要单独输出“可用 Skills”清单；AgentBoard 会在保存时自动追加。
+
+Agent ID：{agent_id or '未填写'}
+作用域：{scope_label}
+模式：{mode}
+Agent 描述：{description}
+可用 Skills：
+{skill_block}
+当前正文：{current_body or '无'}
+"""
+        prompt = _prepare_cli_prompt(prompt)
+        command = "opencode run --format json --agent plan"
+        if on_start is not None:
+            on_start(command, self.settings.home, prompt)
+        started = time.monotonic()
+        try:
+            kwargs = {"on_line": on_line} if on_line is not None else {}
+            proc = run_cli(
+                ["run", "--format", "json", "--agent", "plan", prompt],
+                cwd=self.settings.home,
+                timeout=300,
+                **kwargs,
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError(f"AI 生成失败：{exc}") from exc
+        duration_ms = int((time.monotonic() - started) * 1000)
+        log = _generation_log(command, self.settings.home, prompt, proc, duration_ms)
+
+        if proc.returncode != 0:
+            detail = ((proc.stdout or "") + (proc.stderr or "")).strip()
+            raise GenerationError(
+                f"AI 生成失败：{detail[:500] or 'opencode run 返回非 0'}", log
+            )
+        markdown = self._parse_text_output(proc.stdout or "")
+        if not markdown:
+            raise GenerationError(
+                "AI 没有返回可用正文，请检查 OpenCode 默认模型是否可用后重试", log
+            )
+        return {"ok": True, "markdown": markdown, "skills": skills, "log": log}
+
+    def generate_skill_markdown(
+        self,
+        payload: dict[str, Any],
+        *,
+        on_start: Callable[[str, Path, str], None] | None = None,
+        on_line: Callable[[str, str], None] | None = None,
+    ) -> dict[str, Any]:
         name = str(payload.get("name") or "").strip()
         description = str(payload.get("description") or "").strip()
         description_zh = str(payload.get("descriptionZh") or "").strip()
@@ -1320,40 +1612,130 @@ Skill 名称：{name or '未填写'}
 英文描述：{description or '未填写'}
 当前正文：{current_body or '无'}
 """
-        # opencode on Windows is a .cmd wrapper: multi-line arguments get split
-        # by cmd.exe, so keep the whole prompt on one line.
-        prompt = "；".join(
-            part.strip() for part in prompt.splitlines() if part.strip()
-        )
-        # opencode is launched through a .cmd shim on Windows; neutralize
-        # characters that cmd.exe would otherwise interpret.
-        prompt = (
-            prompt.replace('"', '“')
-            .replace("&", "＆")
-            .replace("|", "｜")
-            .replace("<", "＜")
-            .replace(">", "＞")
-            .replace("^", "＾")
-            .replace("%", "％")
-        )
-        if len(prompt) > 6_000:
-            prompt = prompt[:6_000] + "…"
+        prompt = _prepare_cli_prompt(prompt)
+        command = "opencode run --format json --agent plan"
+        if on_start is not None:
+            on_start(command, self.settings.home, prompt)
+        started = time.monotonic()
         try:
+            kwargs = {"on_line": on_line} if on_line is not None else {}
             proc = run_cli(
                 ["run", "--format", "json", "--agent", "plan", prompt],
                 cwd=self.settings.home,
                 timeout=300,
+                **kwargs,
             )
         except Exception as exc:  # noqa: BLE001
             raise ValueError(f"AI 生成失败：{exc}") from exc
+        duration_ms = int((time.monotonic() - started) * 1000)
+        log = _generation_log(command, self.settings.home, prompt, proc, duration_ms)
 
         if proc.returncode != 0:
             detail = ((proc.stdout or "") + (proc.stderr or "")).strip()
-            raise ValueError(f"AI 生成失败：{detail[:500] or 'opencode run 返回非 0'}")
-        markdown = self._parse_skill_generation_output(proc.stdout or "")
+            raise GenerationError(
+                f"AI 生成失败：{detail[:500] or 'opencode run 返回非 0'}", log
+            )
+        markdown = self._parse_text_output(proc.stdout or "")
         if not markdown:
-            raise ValueError("AI 没有返回可用正文，请检查 OpenCode 默认模型是否可用后重试")
-        return {"ok": True, "markdown": markdown}
+            raise GenerationError(
+                "AI 没有返回可用正文，请检查 OpenCode 默认模型是否可用后重试", log
+            )
+        return {"ok": True, "markdown": markdown, "log": log}
+
+    def generate_test_case_steps(
+        self,
+        payload: dict[str, Any],
+        *,
+        on_start: Callable[[str, Path, str], None] | None = None,
+        on_line: Callable[[str, str], None] | None = None,
+    ) -> dict[str, Any]:
+        name = str(payload.get("name") or "").strip()
+        url = str(payload.get("url") or "").strip()
+        description = str(payload.get("description") or "").strip()
+        current_steps = str(payload.get("steps") or "").strip()
+        if not description:
+            raise ValueError("请先填写用例执行描述，再让 AI 细化")
+        if len(description) > 2_000:
+            description = description[:2_000] + "…（已截断）"
+        if len(current_steps) > 2_000:
+            current_steps = current_steps[:2_000] + "\n# …（已截断）"
+
+        project_id = str(payload.get("projectId") or "").strip()
+        project = self.settings.project_by_id(project_id) if project_id else None
+        project_label = (
+            f"{project.get('name')} ({project.get('path')})"
+            if project
+            else (project_id or "未指定")
+        )
+
+        prompt = f"""你是 AgentBoard 测试用例步骤生成器。请把下面的自然语言测试描述细化成可直接执行的步骤 DSL。
+
+严格要求：
+1. 只输出步骤，每行一个动作。不要编号、不要代码围栏、不要解释、不要输出 Markdown。
+2. 只允许这些动作：
+   wait <毫秒>
+   click text=<可见文本>
+   click css=<选择器>
+   fill css=<选择器> <值>
+   press <按键>
+   goto <同源地址或相对路径>
+   assert text=<期望文本>
+   assert no-api-error
+   assert no-console-error
+   screenshot
+   # 注释
+3. 页面入口已经由系统打开并自动登录；不要写登录步骤，不要输出账号、密码或任何凭据。
+4. 优先使用 text= 可见文本；无法确定选择器时不要编造复杂选择器。
+5. 不要 goto 外部域名，最多 20 步；输出尽量精简。
+6. 如果提供了“当前步骤”，请在保留有效步骤的基础上补齐、去重和排序。
+7. 涉及接口检查时，优先在关键操作后加 `assert no-api-error`。
+8. 不要分析页面、不要读取文件、不要调用工具、不要反问；直接根据描述输出步骤。
+9. 遇到“切换各个 tab”这类描述时，优先输出能确定的 tab 文本；不确定的 tab 不要编造。
+
+用例名称：{name or '未填写'}
+项目：{project_label}
+页面 URL：{url or '未填写'}
+执行描述：{description}
+当前步骤：
+{current_steps or '无'}
+"""
+        prompt = _prepare_cli_prompt(prompt)
+        command = "opencode run --format json --agent plan"
+        if on_start is not None:
+            on_start(command, self.settings.home, prompt)
+        started = time.monotonic()
+        try:
+            kwargs = {"on_line": on_line} if on_line is not None else {}
+            proc = run_cli(
+                ["run", "--format", "json", "--agent", "plan", prompt],
+                cwd=self.settings.home,
+                timeout=180,
+                **kwargs,
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError(
+                f"AI 细化失败：{exc}。可以缩短执行描述，或稍后重试。"
+            ) from exc
+        duration_ms = int((time.monotonic() - started) * 1000)
+        log = _generation_log(command, self.settings.home, prompt, proc, duration_ms)
+
+        if proc.returncode != 0:
+            detail = ((proc.stdout or "") + (proc.stderr or "")).strip()
+            raise GenerationError(
+                f"AI 细化失败：{detail[:500] or 'opencode run 返回非 0'}", log
+            )
+        raw = self._parse_text_output(proc.stdout or "")
+        steps, warnings = normalize_steps(raw, strict=True)
+        if not steps:
+            raise GenerationError(
+                "AI 没有返回可执行步骤，请检查 OpenCode 默认模型是否可用后重试", log
+            )
+        return {
+            "ok": True,
+            "markdown": steps,
+            "warnings": warnings,
+            "log": log,
+        }
 
     def create_skill(self, payload: dict[str, Any]) -> dict[str, Any]:
         self.ensure_project_state()

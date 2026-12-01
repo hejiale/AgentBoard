@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -45,10 +45,22 @@ class AgentSkillRef(BaseModel):
         return self
 
 
+class AgentGeneratePayload(BaseModel):
+    id: str | None = Field(default=None, max_length=200)
+    description: str = Field(min_length=1, max_length=400)
+    scope: Literal["global", "project"] = "global"
+    projectId: str | None = None
+    mode: Literal["primary", "subagent", "all"] = "primary"
+    skills: list[AgentSkillRef] = Field(default_factory=list)
+    body: str | None = Field(default=None, max_length=200_000)
+
+
 class AgentPayload(BaseModel):
     id: str
     scope: Literal["global", "project"] = "global"
     projectId: str | None = None
+    originalScope: Literal["global", "project"] | None = None
+    originalProjectId: str | None = None
     description: str = Field(default="", max_length=400)
     mode: Literal["primary", "subagent", "all"] = "primary"
     model: str | None = None
@@ -191,9 +203,90 @@ class SettingsPayload(BaseModel):
     viewportHeight: int | None = Field(default=None, ge=240, le=2160)
 
 
+class TestCasePayload(BaseModel):
+    projectId: str = Field(min_length=1, max_length=80)
+    name: str = Field(min_length=1, max_length=120)
+    url: str = Field(min_length=1, max_length=2000)
+    description: str = Field(default="", max_length=10_000)
+    steps: str = Field(default="", max_length=20_000)
+    username: str = Field(default="", max_length=200)
+    password: str | None = Field(default=None, max_length=500)
+
+    @field_validator("name", "url")
+    @classmethod
+    def _strip_required(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("不能为空")
+        return value
+
+
+class TestCaseUpdatePayload(TestCasePayload):
+    pass
+
+
+class TestCaseRefinePayload(BaseModel):
+    name: str = Field(default="", max_length=120)
+    projectId: str | None = Field(default=None, max_length=80)
+    url: str = Field(default="", max_length=2000)
+    description: str = Field(min_length=1, max_length=10_000)
+    steps: str = Field(default="", max_length=20_000)
+
+
+class KBSyncPayload(BaseModel):
+    projectId: str | None = Field(default=None, max_length=80)
+    full: bool = False
+
+
+class ApiIndexConfigPayload(BaseModel):
+    projectId: str = Field(min_length=1, max_length=80)
+    config: dict[str, Any] = Field(default_factory=dict)
+
+
+class ApiIndexScanPayload(BaseModel):
+    projectId: str = Field(min_length=1, max_length=80)
+    config: dict[str, Any] | None = None
+    force: bool = True
+
+
+class KBErrorUpdatePayload(BaseModel):
+    status: Literal["open", "known", "fixed"] | None = None
+    rootCause: str | None = Field(default=None, max_length=4000)
+    fix: str | None = Field(default=None, max_length=4000)
+    verifiedRunId: str | None = Field(default=None, max_length=120)
+
+
+class KBAnnotationPayload(BaseModel):
+    runId: str = Field(min_length=1, max_length=120)
+    kind: Literal["root_cause", "fix", "note"] = "note"
+    content: str = Field(min_length=1, max_length=10_000)
+    author: str = Field(default="human", max_length=40)
+
+
 class BrowserOpenPayload(BaseModel):
     url: str
     width: int = Field(default=1440, ge=320, le=3840)
     height: int = Field(default=900, ge=240, le=2160)
     fullPage: bool = True
     waitMs: int = Field(default=1200, ge=0, le=15000)
+
+
+class BrowserScanPayload(BaseModel):
+    url: str = Field(min_length=1, max_length=2000)
+    projectId: str | None = Field(default=None, max_length=80)
+    username: str | None = Field(default=None, max_length=200)
+    password: str | None = Field(default=None, max_length=500)
+    width: int = Field(default=1440, ge=320, le=3840)
+    height: int = Field(default=900, ge=240, le=2160)
+    fullPage: bool = True
+    waitMs: int = Field(default=1000, ge=0, le=10000)
+    maxPages: int = Field(default=30, ge=1, le=200)
+
+    @field_validator("url")
+    @classmethod
+    def _check_scan_url(cls, value: str) -> str:
+        value = value.strip()
+        parsed = urlsplit(value)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError("请填写 http/https 页面地址")
+        return value

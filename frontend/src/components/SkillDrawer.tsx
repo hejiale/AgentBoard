@@ -15,6 +15,8 @@ import type { FormInstance } from 'antd';
 import { RobotOutlined } from '@ant-design/icons';
 import { postJson } from '../api';
 import type { ProjectItem, Scope, SkillSaveResult } from '../types';
+import { useGenerationJob } from '../hooks/useGenerationJob';
+import GenerationLogModal from './GenerationLogModal';
 
 interface Props {
   open: boolean;
@@ -112,12 +114,27 @@ export default function SkillDrawer({
   const [createForm] = Form.useForm();
   const [importForm] = Form.useForm();
   const [busy, setBusy] = useState(false);
-  const [generating, setGenerating] = useState(false);
+  const [logOpen, setLogOpen] = useState(false);
   const hasProject = projects.length > 0;
+  const {
+    job: generationJob,
+    running: generating,
+    start: startGeneration,
+    reset: resetGeneration,
+  } = useGenerationJob({
+    kind: 'skill',
+    onDone: (job) => {
+      createForm.setFieldsValue({ body: job.markdown ?? '' });
+      message.success('AI 已生成正文，请检查后保存');
+    },
+    onError: (content) => message.error(content),
+  });
 
   useEffect(() => {
     if (!open) return;
     setActive(tab);
+    resetGeneration();
+    setLogOpen(false);
     const initialScope = scope === 'project' && hasProject ? 'project' : 'global';
     const initialProject =
       initialScope === 'project' ? projectId || activeProjectId || projects[0]?.id || null : null;
@@ -129,7 +146,18 @@ export default function SkillDrawer({
     });
     importForm.resetFields();
     importForm.setFieldsValue({ scope: initialScope, projectId: initialProject });
-  }, [open, tab, scope, projectId, projects, activeProjectId, hasProject, createForm, importForm]);
+  }, [
+    open,
+    tab,
+    scope,
+    projectId,
+    projects,
+    activeProjectId,
+    hasProject,
+    createForm,
+    importForm,
+    resetGeneration,
+  ]);
 
   const finish = (savedScope: Scope, result: SkillSaveResult) => {
     onSaved(savedScope, result);
@@ -166,32 +194,18 @@ export default function SkillDrawer({
     const currentBody = String(createForm.getFieldValue('body') ?? '');
     const bodyForPrompt =
       currentBody.trim() === BODY_TEMPLATE.trim() ? '' : currentBody;
-    setGenerating(true);
-    const messageKey = 'skill-generate';
-    message.loading({
-      key: messageKey,
-      content: 'AI 正在生成正文，请稍候…',
-      duration: 0,
-    });
+    if (generating) return;
     try {
-      const result = await postJson<{ markdown: string }>('/skills/generate', {
+      await startGeneration({
         name: createForm.getFieldValue('name') ?? '',
         description,
         descriptionZh,
         body: bodyForPrompt,
       });
-      createForm.setFieldsValue({ body: result.markdown });
-      message.success({
-        key: messageKey,
-        content: 'AI 已生成正文，请检查后保存',
-      });
+      setLogOpen(true);
     } catch (err) {
-      message.error({
-        key: messageKey,
-        content: (err as Error).message,
-      });
-    } finally {
-      setGenerating(false);
+      setLogOpen(false);
+      message.error((err as Error).message);
     }
   };
 
@@ -237,6 +251,7 @@ export default function SkillDrawer({
   };
 
   return (
+    <>
     <Drawer
       title="Skill 管理"
       size={680}
@@ -342,6 +357,16 @@ export default function SkillDrawer({
                       >
                         AI 生成 / 优化
                       </Button>
+                      <Button
+                        type="link"
+                        size="small"
+                        disabled={!generationJob}
+                        onClick={() => setLogOpen(true)}
+                        title={generationJob ? '查看本次 AI 生成过程' : '生成完成后可查看'}
+                        className="!px-0 !text-[11px]"
+                      >
+                        查看
+                      </Button>
                     </span>
                   }
                   name="body"
@@ -432,6 +457,12 @@ export default function SkillDrawer({
         ]}
       />
     </Drawer>
+    <GenerationLogModal
+      open={logOpen}
+      log={generationJob}
+      onClose={() => setLogOpen(false)}
+    />
+    </>
   );
 }
 

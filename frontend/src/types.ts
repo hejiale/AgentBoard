@@ -86,6 +86,8 @@ export interface AgentPayload {
   id: string;
   scope: Scope;
   projectId?: string | null;
+  originalScope?: Scope | null;
+  originalProjectId?: string | null;
   description: string;
   mode: string;
   model: string | null;
@@ -95,6 +97,32 @@ export interface AgentPayload {
   permissions: PermissionRule[];
   skills?: AgentSkillRef[] | null;
   body: string;
+}
+
+export interface GenerationLog {
+  command: string;
+  cwd: string;
+  prompt: string;
+  stdout: string;
+  stderr: string;
+  exitCode: number | null;
+  durationMs: number;
+}
+
+export interface GenerationJob extends GenerationLog {
+  id: string;
+  kind: string;
+  status: 'running' | 'done' | 'error';
+  markdown: string | null;
+  warnings?: string[];
+  error: string | null;
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+export interface GenerationResult {
+  markdown: string;
+  log?: GenerationLog;
 }
 
 export interface SaveResult {
@@ -178,6 +206,7 @@ export interface BrowserEvent {
   url?: string;
   line?: number;
   status?: number;
+  resource?: string | null;
 }
 
 export interface Screenshot {
@@ -210,6 +239,124 @@ export interface BrowserStatus {
   lastShot: string | null;
 }
 
+export interface BrowserScanLogin {
+  attempted: boolean;
+  ok: boolean;
+  message: string;
+}
+
+export interface BrowserScanPage {
+  url: string;
+  finalUrl: string | null;
+  title: string | null;
+  status: number | null;
+  ok: boolean;
+  hasIssues: boolean;
+  hasNetworkIssues: boolean;
+  error: string | null;
+  durationMs: number;
+  events: BrowserEvent[];
+  consoleErrors: number;
+  networkErrors: number;
+  apiErrors: number;
+  screenshot: Screenshot | null;
+}
+
+export interface TestCaseSummary {
+  id: string;
+  projectId: string;
+  name: string;
+  url: string;
+  stepCount: number;
+  username: string;
+  hasPassword: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TestCaseDetail extends TestCaseSummary {
+  description: string;
+  steps: string;
+}
+
+export interface TestCaseList {
+  cases: TestCaseSummary[];
+  count: number;
+}
+
+export interface TestCaseSaveResult {
+  ok: boolean;
+  case: TestCaseDetail;
+  warnings: string[];
+}
+
+export type TestRunStatus =
+  | 'running'
+  | 'passed'
+  | 'failed'
+  | 'error'
+  | 'cancelled';
+
+export interface TestRunStep {
+  index: number;
+  action: string;
+  raw: string;
+  status: string;
+  durationMs: number;
+  error: string;
+}
+
+export interface TestRunArtifact {
+  kind: string;
+  file: string;
+  path: string;
+  bytes: number;
+  url: string;
+}
+
+export interface TestRun {
+  id: string;
+  caseId: string;
+  projectId: string;
+  status: TestRunStatus;
+  startedAt: string;
+  finishedAt: string | null;
+  durationMs: number | null;
+  error: string;
+  pageUrl: string | null;
+  httpStatus: number | null;
+  login: { ok: boolean; message: string };
+  page: { url: string | null; title: string | null; status: number | null };
+  steps: TestRunStep[];
+  events: BrowserEvent[];
+  artifacts: TestRunArtifact[];
+}
+
+export interface BrowserScan {
+  id: string;
+  state: 'running' | 'done' | 'error' | 'cancelled';
+  phase: string;
+  message: string;
+  url: string;
+  projectId: string;
+  projectName: string;
+  projectPath: string;
+  reportDir: string;
+  screenshotDir: string;
+  startedAt: string;
+  finishedAt: string | null;
+  durationMs: number | null;
+  login: BrowserScanLogin;
+  pages: BrowserScanPage[];
+  visited: number;
+  total: number;
+  issues: number;
+  networkErrors: number;
+  consoleErrors: number;
+  currentUrl: string | null;
+  error: string | null;
+}
+
 export interface SettingsData {
   settings: {
     projectRoot?: string;
@@ -228,4 +375,185 @@ export interface SettingsData {
 export interface ProjectsState {
   projects: ProjectItem[];
   activeProjectId: string;
+}
+
+export interface KbStats {
+  projectId: string;
+  collections: number;
+  documents: number;
+  chunks: number;
+  runs: number;
+  openErrors: number;
+  annotations: number;
+  tokenizer: string;
+  lastSyncAt: string;
+}
+
+export interface KbCollection {
+  id: string;
+  projectId: string;
+  kind: string;
+  name: string;
+  description: string;
+  documents: number;
+  chunks: number;
+  updatedAt: string;
+}
+
+export interface KbSearchHit {
+  chunkId: number;
+  documentId: string;
+  ordinal: number;
+  heading: string;
+  lineStart: number;
+  lineEnd: number;
+  text: string;
+  snippet: string;
+  sourceType: string;
+  sourceRef: string;
+  title: string;
+  projectId: string;
+  status: string;
+  pageUrl: string;
+  runId: string;
+  stepIndex: number | null;
+  stepAction: string;
+  score: number;
+  citation: string;
+}
+
+export interface KbSearchResult {
+  query: string;
+  mode: 'keyword' | 'like' | 'recent' | string;
+  count: number;
+  hits: KbSearchHit[];
+}
+
+export interface KbDocumentSummary {
+  id: string;
+  collectionId: string;
+  projectId: string;
+  sourceType: string;
+  sourceRef: string;
+  title: string;
+  status: string;
+  pageUrl: string;
+  chunkCount: number;
+  updatedAt: string;
+}
+
+export interface KbChunk {
+  id: number;
+  ordinal: number;
+  heading: string;
+  lineStart: number;
+  lineEnd: number;
+  text: string;
+  tokens: number;
+}
+
+export interface KbAnnotation {
+  id: string;
+  runId: string;
+  projectId: string;
+  kind: 'root_cause' | 'fix' | 'note' | string;
+  author: string;
+  content: string;
+  createdAt: string;
+}
+
+export interface KbDocumentDetail extends KbDocumentSummary {
+  content: string;
+  metadata: Record<string, unknown>;
+  chunks: KbChunk[];
+  annotations: KbAnnotation[];
+}
+
+export interface KbErrorSignature {
+  id: number;
+  projectId: string;
+  signature: string;
+  kind: string;
+  level: string;
+  text: string;
+  sample: string;
+  action: string;
+  selector: string;
+  pageUrl: string;
+  status: 'open' | 'known' | 'fixed' | string;
+  rootCause: string;
+  fix: string;
+  verifiedRunId: string | null;
+  occurrences: number;
+  runCount: number;
+  lastSeenAt: string;
+}
+
+export interface KbSyncResult {
+  ok: boolean;
+  full: boolean;
+  projectId: string;
+  indexed: number;
+  skipped: number;
+  failed: number;
+  errors: string[];
+  durationMs: number;
+  syncedAt: string;
+  stats: KbStats;
+}
+
+export interface KbApiConfig {
+  enabled: boolean;
+  autoScan: boolean;
+  apiDirs: string[];
+  pageDirs: string[];
+  serviceDirs: string[];
+  swaggerDirs: string[];
+  routerFiles: string[];
+  exclude: string[];
+}
+
+export interface KbApiPageRef {
+  app: string;
+  pageFile: string;
+  routePath: string;
+  confidence: 'high' | 'medium' | 'low' | string;
+  evidence: string;
+}
+
+export interface KbApiEndpoint {
+  id: string;
+  domain: string;
+  method: string;
+  path: string;
+  operationId: string;
+  summary: string;
+  tags: string;
+  serviceFile: string;
+  serviceName: string;
+  pageCount: number;
+  pages: KbApiPageRef[];
+}
+
+export interface KbApiSearchResult {
+  query: string;
+  count: number;
+  endpoints: KbApiEndpoint[];
+}
+
+export interface KbApiRun {
+  id: string;
+  status: string;
+  stats: Record<string, number>;
+  error: string;
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+export interface KbApiStats {
+  projectId: string;
+  endpoints: number;
+  edges: number;
+  pages: number;
+  lastRun: KbApiRun | null;
 }

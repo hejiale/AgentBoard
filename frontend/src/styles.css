@@ -137,6 +137,51 @@ a {
   scrollbar-gutter: stable;
 }
 
+.ab-console {
+  overflow: hidden;
+  border: 1px solid #1f2a24;
+  border-radius: 10px;
+  background: #0d1511;
+}
+
+.ab-console-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-bottom: 1px solid #223029;
+  background: #151f19;
+  padding: 8px 12px;
+}
+
+.ab-console-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+}
+
+.ab-console-title {
+  margin-left: 6px;
+  color: #8fa79b;
+  font-family: 'Cascadia Code', 'Cascadia Mono', Consolas, monospace;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.ab-console-body {
+  max-height: 62vh;
+  margin: 0;
+  overflow: auto;
+  padding: 14px 16px;
+  background: #0d1511;
+  color: #cfe6d8;
+  font-family: 'Cascadia Code', 'Cascadia Mono', Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 /* antd tuning: keep the shell calm, avoid default heavy borders */
 .ant-table-wrapper .ant-table {
   background: transparent;

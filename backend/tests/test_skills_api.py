@@ -268,6 +268,38 @@ def test_generate_skill_markdown_uses_opencode_run(tmp_path: Path, monkeypatch):
     assert missing.status_code == 400
 
 
+def test_skill_generation_job_exposes_live_log(tmp_path: Path, monkeypatch):
+    app, settings, _ = _app(tmp_path)
+    client = TestClient(app, headers={"x-agentboard-token": settings.token})
+    output = '{"type":"text","part":{"text":"## Steps\\n\\n1. 执行"}}\n'
+
+    def fake_run(args, **kwargs):
+        on_line = kwargs.get("on_line")
+        if on_line:
+            on_line("stdout", output)
+        return subprocess.CompletedProcess(args=[], returncode=0, stdout=output, stderr="")
+
+    monkeypatch.setattr("agentboard.services.opencode.run_cli", fake_run)
+    started = client.post(
+        "/api/skills/generate/jobs",
+        json={"name": "流式 Skill", "descriptionZh": "流式测试", "body": ""},
+    )
+    assert started.status_code == 200, started.text
+    job_id = started.json()["id"]
+
+    data = started.json()
+    for _ in range(100):
+        data = client.get(f"/api/skills/generate/jobs/{job_id}").json()
+        if data["status"] != "running":
+            break
+        time.sleep(0.05)
+
+    assert data["status"] == "done"
+    assert "## Steps" in data["markdown"]
+    assert "## Steps" in data["stdout"]
+    assert data["prompt"]
+
+
 def test_import_skill_copies_directory_and_sets_description_zh(tmp_path: Path, monkeypatch):
     app, settings, opencode = _app(tmp_path)
     client = TestClient(app, headers={"x-agentboard-token": settings.token})

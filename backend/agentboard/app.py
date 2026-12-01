@@ -9,20 +9,35 @@ from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from agentboard import __version__
-from agentboard.api import agents, browser, history, projects, system
+from agentboard.api import (
+    agents,
+    api_index,
+    browser,
+    history,
+    knowledge,
+    projects,
+    system,
+    test_cases,
+)
 from agentboard.config import Settings
+from agentboard.services.api_index import ApiIndexStore
 from agentboard.services.backup import BackupStore
 from agentboard.services.browser import BrowserError, BrowserManager
-from agentboard.services.opencode import OpenCodeNotFound, OpenCodeService
+from agentboard.services.generation_jobs import GenerationJobStore
+from agentboard.services.knowledge import KnowledgeStore
+from agentboard.services.opencode import GenerationError, OpenCodeNotFound, OpenCodeService
+from agentboard.services.test_cases import TestCaseStore
+from agentboard.services.test_runner import TestCaseRunner
 
 log = logging.getLogger("agentboard")
 
 TOKEN_EXEMPT = {"/api/session", "/api/health"}
 TOKEN_EXEMPT_PREFIXES = ("/api/browser/shots/",)
+SCAN_SHOT_PREFIX = "/api/browser/scans/"
 
 
 def _repo_root() -> Path:
@@ -40,7 +55,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
     backups = BackupStore(settings)
     opencode = OpenCodeService(settings, backups)
+    generation_jobs = GenerationJobStore(opencode)
     browser_manager = BrowserManager(settings)
+    test_case_store = TestCaseStore(settings)
+    knowledge_store = KnowledgeStore(settings)
+    api_index_store = ApiIndexStore(settings)
+    test_case_runner = TestCaseRunner(
+        settings, browser_manager, test_case_store, knowledge_store
+    )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -49,7 +71,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             opencode.ensure_project_state()
         except Exception as exc:  # noqa: BLE001
             log.warning("project store initialisation failed: %s", exc)
+        try:
+            if knowledge_store.stats()["documents"] == 0:
+                knowledge_store.sync()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("knowledge base initial sync failed: %s", exc)
         yield
+        await test_case_runner.shutdown()
         await browser_manager.shutdown()
 
     app = FastAPI(
@@ -63,16 +91,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.backups = backups
     app.state.opencode = opencode
+    app.state.generation_jobs = generation_jobs
     app.state.browser = browser_manager
+    app.state.test_cases = test_case_store
+    app.state.knowledge = knowledge_store
+    app.state.api_index = api_index_store
+    app.state.test_case_runner = test_case_runner
 
     @app.middleware("http")
     async def require_token(request: Request, call_next):
         path = request.url.path
+        scan_shot = (
+            request.method == "GET"
+            and path.startswith(SCAN_SHOT_PREFIX)
+            and path.endswith(".png")
+        )
+        test_artifact = (
+            request.method == "GET"
+            and path.startswith("/api/test-cases/runs/")
+            and "/artifacts/" in path
+            and path.endswith(".png")
+        )
         if (
             request.method != "OPTIONS"
             and path.startswith("/api/")
             and path not in TOKEN_EXEMPT
             and not path.startswith(TOKEN_EXEMPT_PREFIXES)
+            and not scan_shot
+            and not test_artifact
         ):
             token = request.headers.get("x-agentboard-token") or request.query_params.get("token")
             if token != settings.token:
@@ -90,6 +136,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_headers=["*"],
         expose_headers=["*"],
     )
+
+    @app.exception_handler(GenerationError)
+    async def on_generation_error(_: Request, exc: GenerationError) -> JSONResponse:
+        return JSONResponse({"detail": str(exc), "log": exc.log}, status_code=400)
 
     @app.exception_handler(ValueError)
     async def on_value_error(_: Request, exc: ValueError) -> JSONResponse:
@@ -112,6 +162,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(agents.router, prefix="/api")
     app.include_router(history.router, prefix="/api")
     app.include_router(browser.router, prefix="/api")
+    app.include_router(test_cases.router, prefix="/api")
+    app.include_router(knowledge.router, prefix="/api")
+    app.include_router(api_index.router, prefix="/api")
+
+    @app.api_route(
+        "/api/{full_path:path}",
+        methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    )
+    def api_not_found(full_path: str) -> JSONResponse:
+        return JSONResponse(
+            {
+                "detail": (
+                    f"接口不存在：/api/{full_path}。"
+                    "如果界面刚更新过，请关闭 AgentBoard 窗口后重新运行 client.ps1 以重启后端。"
+                )
+            },
+            status_code=404,
+        )
 
     static_dir = _static_dir()
     if static_dir.is_dir():
@@ -120,9 +188,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.mount("/assets", StaticFiles(directory=assets), name="assets")
 
         @app.get("/{full_path:path}")
-        def spa(full_path: str) -> FileResponse:
+        def spa(full_path: str) -> Response:
             if full_path.startswith("api/"):
-                raise ValueError("not found")
+                return JSONResponse({"detail": "接口不存在"}, status_code=404)
             candidate = (static_dir / full_path).resolve()
             if (
                 full_path

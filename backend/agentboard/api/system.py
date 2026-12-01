@@ -7,7 +7,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Query
 
-from agentboard.api.deps import get_opencode, get_settings
+from agentboard.api.deps import get_generation_jobs, get_opencode, get_settings
 from agentboard.config import Settings
 from agentboard.schemas import (
     SettingsPayload,
@@ -17,6 +17,7 @@ from agentboard.schemas import (
     SkillUpdatePayload,
 )
 from agentboard.services.browser import BrowserError, resolve_executable
+from agentboard.services.generation_jobs import GenerationJobStore
 from agentboard.services.opencode import OpenCodeService
 
 router = APIRouter(tags=["system"])
@@ -165,6 +166,24 @@ def generate_skill(
     payload: SkillGeneratePayload, opencode: OpenCodeService = Depends(get_opencode)
 ) -> dict[str, Any]:
     return opencode.generate_skill_markdown(payload.model_dump())
+
+
+@router.post("/skills/generate/jobs")
+def start_skill_generation(
+    payload: SkillGeneratePayload,
+    jobs: GenerationJobStore = Depends(get_generation_jobs),
+) -> dict[str, Any]:
+    return jobs.start("skill", payload.model_dump())
+
+
+@router.get("/skills/generate/jobs/{job_id}")
+def get_skill_generation(
+    job_id: str, jobs: GenerationJobStore = Depends(get_generation_jobs)
+) -> dict[str, Any]:
+    job = jobs.get(job_id)
+    if job is None:
+        raise ValueError("生成任务不存在或已过期")
+    return job
 
 
 @router.get("/skills/detail")
