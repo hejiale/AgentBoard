@@ -39,10 +39,11 @@ v0.1 已实现：
 - **测试用例**：按项目维护用例名称、页面路径、账号密码、执行描述和步骤 DSL；支持 AI 细化执行流程；点击「立即执行」会打开 Edge、自动登录、执行步骤，并把步骤、console / network 和截图写入本地 SQLite（`D:\AgentBoardData\agentboard.db`，截图存 `D:\AgentBoardData\tests\<runId>\`）；密码使用 Windows DPAPI 加密；
 - **知识库 v1**：把测试用例与执行记录蒸馏成用例卡 / 执行卡 / 错误签名 / 排查记录，写入同一个 SQLite；执行结束自动入库，支持全量回填、重建索引、FTS5 中文子串检索、按项目 / 来源 / 状态过滤、错误签名聚合、人工记录根因与修复；日志入库前自动脱敏 JWT / token / password / cookie；
 - **接口索引 v1**：按项目扫描 Swagger / service / `src/api` / 页面 / 路由，建立「接口 → 调用页面 → 路由」映射；知识库「接口索引」页支持按项目配置扫描目录、自动扫描、按路径 / operationId / 摘要反查页面；
+- **截图 OCR 排障 v1**：OpenCode 聊天里附带接口报错截图或 curl / 接口文本时，插件自动 OCR 识别接口方法、路径、状态码，反查页面 / 路由与历史失败、错误签名；自动保存排查记录并切到 `api-doctor` Agent；提供 `ab-kb` MCP（含 `kb_save_note`）与 `scripts/api-diagnose.cmd` CLI；知识库 UI 不再提供手工截图排障 Tab；
 - **设置**：OpenCode 配置目录、CDP 端口、默认视口；项目目录统一在「项目」页管理；
 - **桌面客户端**：固定侧边栏 + 顶部栏，仅内容区滚动；窗口 / 任务栏使用 AgentBoard 品牌图标。
 
-本版暂不含：Pack 导入导出、MCP 管理、模型配置、知识库 MCP 与 Agent 绑定、向量检索、Dev Cockpit 启动子应用、Playwright 用例生成、Skill 市场搜索与版本更新。这些按 README 后续阶段推进；知识库的后续方案见 [9.6](#96-后续执行计划下次从这里继续)。
+本版暂不含：Pack 导入导出、MCP 管理界面、模型配置、Agent 级知识库绑定、向量检索、Dev Cockpit 启动子应用、Playwright 用例生成、Skill 市场搜索与版本更新。这些按 README 后续阶段推进；知识库的后续方案见 [9.6](#96-后续执行计划下次从这里继续)。
 
 > 项目模型：项目级 Agent / Skill 统一保存在 AgentBoard 的 `projects/<projectId>/` 备份中，不写入项目目录。切换当前项目时，把该项目副本复制到 `~/.config/opencode`，并移除上一个项目的副本；被覆盖的同名全局文件会备份，切走时恢复。项目目录只用于标识和 `opencode` cwd，删除项目目录不会丢失 AgentBoard 备份。
 
@@ -398,6 +399,7 @@ packs/bw-web/
 | 测试用例 | 已实现（v1） | 按项目维护用例、步骤 DSL、AI 细化、立即执行、SQLite 执行记录 |
 | 知识库 | 已实现（v1） | 执行记录入库、来源 / 状态过滤、FTS5 检索、错误签名、根因 / 修复记录、重建索引 |
 | 接口索引 | 已实现（v1） | 按项目扫描接口与调用页面、配置 globs、自动扫描、反查路由 |
+| 截图排障 | 已实现（v1） | OpenCode 插件自动 OCR / 反查页面 / 保存记录；api-doctor Agent |
 | 历史 | 已实现 | 备份列表、一键回滚 |
 | 环境体检 | 已实现 | OpenCode、配置目录、项目目录、Node / pnpm、Playwright |
 | 运行 | 规划 | App / 子应用启动、端口、日志、环境切换、API 连通性 |
@@ -1000,6 +1002,8 @@ POST /api/kb/annotations          { runId, kind, content, author? }
 
 #### Phase 2：KB MCP + Agent 绑定（优先）
 
+> 2026-12-01 更新：KB MCP（`ab-kb`，11 个工具，含写操作 `kb_save_note`）和 `api-doctor` 已完成，见 9.9。剩余：Agent 级知识库绑定 UI、工具级权限建议、评测集。
+
 1. **新增内置 MCP 进程**
    - 新文件：`backend/agentboard/mcp_kb.py`（或 `backend/agentboard/mcp/kb.py`），入口 `agentboard-mcp`。
    - 用官方 `mcp` Python SDK，stdio；只读打开 `agentboard.db`（`mode=ro` + `PRAGMA query_only=ON`）。
@@ -1052,7 +1056,7 @@ POST /api/kb/annotations          { runId, kind, content, author? }
      > 排查测试失败时，先调用 `ab-kb_kb_similar_failures`，再用 `ab-kb_kb_search` 找证据。
      > 结论必须引用 `run:<id>#step-<n>`；不要输出日志里的 token / 密码 / cookie。
      ```
-   - 权限：只允许上述只读工具；写工具不暴露给 MCP。
+   - 权限：只读工具放行；写工具仅 `kb_save_note`，由 Agent/插件判断是否保存。
 
 4. **新增 `test-doctor` Agent 模板**
    - 工作流：读取失败 run → 查相似失败 → 查同 URL / 同步骤 / 同签名 → 输出「现象 / 最可能根因 / 证据引用 / 建议修复 / 需要补的日志」。
@@ -1120,6 +1124,7 @@ POST /api/kb/annotations          { runId, kind, content, author? }
 | `autoScan` | `true` | 进入项目时自动扫描 |
 | `apiDirs` | `apps/*/src/api`、`src/api` | API 包装函数目录 |
 | `pageDirs` | `apps/*/src/pages`、`apps/*/src/components`、`src/pages`、`src/components` | 页面 / 组件目录 |
+| `storeDirs` | `apps/*/src/store`、`src/store` | 解析 store action（login / logout…）到接口，精确归到使用该 action 的页面 |
 | `serviceDirs` | `packages/network/src/services`、`src/services`、`src/api` | 无 Swagger 时的 service 定义 |
 | `swaggerDirs` | `packages/network/src/swagger`、`swagger`、`src/swagger` | OpenAPI / Swagger JSON |
 | `routerFiles` | `apps/*/src/router/*.tsx` 等 | 路由文件，用于映射 URL |
@@ -1142,8 +1147,11 @@ src/api/*.ts
 pages + components
   → 解析 import { listApp } from '@/api'
   → 组件间接调用向上归到页面
+store
+  → login: async () => baseLogin(...)
+  → 页面 state.login / getState().login → 精确归到使用该 action 的页面
 router
-  → path: '/apps' / path={PAGE_PATHS.X}
+  → path: '/apps' / path={PAGE_PATHS.X} / `/${PAGE_PATHS.X}`
   → 页面文件 → 路由
   ↓
 kb_api_endpoints / kb_api_pages
@@ -1155,7 +1163,7 @@ kb_api_endpoints / kb_api_pages
   - 选择项目后首次进入自动扫描（`autoScan` 且当前无索引 / 超过 10 分钟）；
   - 「配置」修改扫描目录；「重新扫描」随时刷新；
   - 搜索接口路径 / operationId / 摘要，按 GET / POST 等过滤；支持直接粘贴完整 URL 或 `GET /path?x=1`，会自动去掉 host、query 与 `/api` / `/bw-api` 前缀；
-  - 结果展示接口、摘要、service、调用页面文件、路由、置信度（直接调用 / 间接引用）。
+  - 结果展示接口、摘要、service、调用页面文件、路由、置信度（直接调用 / 间接引用）。列表默认只显示有关联页面的接口；需要看全部时传 `withPages=false`。
 - API：
   ```text
   GET  /api/kb/api-index/config     ?projectId
@@ -1175,6 +1183,179 @@ kb_api_endpoints / kb_api_pages
   - 把 `test_run_events` 里的实际 HTTP URL 与静态索引合并，按 run / step 直接落到页面；
   - 截图 OCR 或剪贴板粘贴接口路径，自动归一化成 `METHOD path` 后反查；
   - KB MCP 增加 `kb_api_lookup` 工具，让 Agent 排查接口报错时直接反查页面。
+
+### 9.8 截图 OCR 排障 + api-doctor（已实现 v1，2026-12-01）
+
+> 代码位置：`backend/agentboard/services/ocr.py`、`ocr_worker.py`、`api_diagnose.py`、`backend/agentboard/api/ocr.py`、`backend/agentboard/mcp_kb.py`、`scripts/api-diagnose.cmd`、`integrations/opencode-api-doctor/`。**知识库 UI 不再提供手工「截图排障」Tab，改由 OpenCode 聊天自动触发。**
+
+**解决什么问题**
+
+用户只有一张接口报错截图：不知道是哪个接口、属于哪个页面、历史上有没有修过。v1 把「截图 → 本地 OCR → 接口 / 状态码 → API 索引页面 → 知识库失败 / 修复」串起来，输出可复制的排查报告。
+
+**流程**
+
+```text
+OpenCode 聊天（截图附件 / curl / 接口报错文本）
+  ↓ opencode-api-doctor 插件 prompt hook
+RapidOCR（本地 ONNX，中文 + 英文）
+  ↓ 提取 Request Method / URL / Path / Status Code / error 行
+  ↓ curl：优先取 curl URL；--data-raw 视为 POST
+  ↓ 网关前缀：/api/base/baseUser/login → /baseUser/login
+候选接口
+  ↓ API 索引（projectId / cwd）
+接口 + 页面文件 + 路由 + 置信度
+  ↓ 知识库（当前项目优先，跨项目兜底）
+相似失败 run / step + 错误签名 + 已确认根因 / 修复
+  ↓ 自动保存排查记录 + 注入预检结果
+自动切换到 api-doctor Agent
+  ↓
+诊断 / 最小修复 / 运行检查 / 再次保存
+```
+
+**OpenCode 自动触发插件**
+
+- 位置：`integrations/opencode-api-doctor/`，全局配置 `plugins` 加载：
+  ```jsonc
+  {
+    "plugins": ["D:\\AgentBoard\\integrations\\opencode-api-doctor"]
+  }
+  ```
+- 触发条件：
+  - 聊天附带图片附件（PNG / JPEG / WebP / GIF / data URL）；
+  - 文本包含 `curl`、`Request URL`、`Status Code`、`--data-raw`、`GET /path` 或「接口报错 / 失败 / 超时」。
+- 动作：
+  1. 调用 `api-diagnose --save` 做 OCR / 接口反查 / 历史检索；
+  2. 把诊断块注入当前 prompt；
+  3. 从 prompt 移除原始图片，文本模型也能处理截图；
+  4. 自动保存排查记录到知识库；
+  5. 调用 `ctx.session.switchAgent` 切到 `api-doctor`。
+- 日志：`D:\AgentBoardData\logs\opencode-api-doctor.log`。
+- 禁用：从 `~/.config/opencode/opencode.jsonc` 的 `plugins` 移除该目录。
+
+**CLI**
+
+```powershell
+# 截图
+D:\AgentBoard\scripts\api-diagnose.cmd "D:\path\error.png" --json
+
+# 只有文本
+D:\AgentBoard\scripts\api-diagnose.cmd --text "POST /developApp/createApp 500" --json
+
+# 指定项目；不指定时按当前 cwd / 已登记项目匹配，再退回当前项目
+D:\AgentBoard\scripts\api-diagnose.cmd --text "..." --project p-ca60d5d6
+
+# 诊断并保存排查记录（插件使用）
+D:\AgentBoard\scripts\api-diagnose.cmd --text "..." --save --json
+```
+
+CLI 默认读取 `AGENTBOARD_HOME`；wrapper 未设置时默认 `D:\AgentBoardData`。
+
+**api-doctor Agent**
+
+- 已创建全局 Agent：`C:\Users\hejia\.config\opencode\agents\api-doctor.md`
+- 模式：`primary`；`edit: ask`（最小修复前确认）；`shell: ask`（运行检查前确认）
+- 工作流：预检结果 → 阅读页面源码 → 根因 → 最小修复 → 运行 lint / type-check / 用例 → 保存报告
+- 要求：结论必须引用 `run:<id>#step-<n>` 或页面文件；没有证据时明确说「无法确认」
+- 插件已自动保存时不会重复保存；需要补记时用 `ab-kb_kb_save_note`
+
+**API**
+
+```text
+POST /api/kb/ocr/diagnose
+{
+  "projectId": "p-ca60d5d6",
+  "imageBase64": "data:image/png;base64,...",   // 或 imagePath
+  "filename": "error.png",
+  "text": "POST /developApp/createApp 500"       // 或直接给 OCR 文本
+}
+```
+
+**依赖与降级**
+
+- OCR：`rapidocr-onnxruntime`（PP-OCR ONNX 模型，本地离线）。
+- 如果 backend venv 没有该依赖，会尝试用系统 Python 的 `ocr_worker.py` 兜底；
+- 都不可用时返回 HTTP 503，并提示安装命令，不影响知识库其他功能。
+- OCR 结果会脱敏（JWT / token / password / cookie）后再进入诊断和报告。
+
+**当前限制**
+
+- 截图必须包含可读的接口路径 / Request URL / operationId；只有一句「请求失败」无法定位接口。
+- OCR 对 `0/O`、`5/S` 等易混字符做了状态码归一化，但路径中的字符仍需基本清晰。
+- 只有明确出现 `Status Code` / `HTTP 500` / `StatusCode:5oo` 时才提取状态码，不会从 hex / 时间戳里猜。
+- 全局组件（如 `ModalHost.tsx`）可能没有路由，报告会标为「全局组件」，需要结合调用页面判断触发入口。
+- 还没有把 OCR 结果自动写成排查记录；后续可在 UI 增加「保存为 KB 排查记录」。
+
+**后续可接**
+
+- KB MCP 已接入（见 9.9）；后续补工具级权限与 per-agent 知识库绑定。
+- 截图里同时包含响应体时，提取错误码 / message 并检索错误签名。
+- OpenCode 插件已自动保存；Agent 可用 `kb_save_note` 补记。
+- 用视觉模型做兜底识别（保留本地 OCR 为首选，避免上传截图）。
+
+### 9.9 KB MCP + api-doctor 接入（已实现 v1，2026-12-01）
+
+**MCP 进程**
+
+- 入口：`agentboard-mcp`（`python -m agentboard.mcp_kb`），stdio，只读。
+- 包装脚本：`scripts/agentboard-mcp.cmd`，默认 `AGENTBOARD_HOME=D:\AgentBoardData`。
+- 项目解析：显式 `projectId` → `AGENTBOARD_PROJECT_ID` → 当前 cwd 匹配已登记项目 → 当前项目。
+- 日志只写 stderr；stdout 保留给 MCP 协议。
+
+**工具**
+
+| 工具 | 作用 |
+|---|---|
+| `kb_search` | 检索执行卡 / 错误 / 备注，支持 projectId / sourceType / status / stepAction / runId |
+| `kb_read` | 按文档 ID 读取正文，可指定 startLine / endLine |
+| `kb_outline` | 文档分块大纲与行号 |
+| `kb_sources` | 当前项目集合与统计 |
+| `kb_run` | 一次执行的完整证据（步骤、异常、请求接口、截图） |
+| `kb_api_lookup` | 接口路径 / operationId / URL → 页面与路由 |
+| `kb_similar_failures` | 按 run 的错误签名找相似失败 |
+| `kb_known_fix` | 查已确认根因 / 修复（文本或签名 hash） |
+| `kb_ocr_screenshot` | 截图 OCR → 接口 → 页面 / 历史失败诊断 |
+| `kb_ocr_text` | 只有文本时的同款诊断 |
+| `kb_save_note` | **写操作**：把排查报告保存为知识库备注；可关联 run |
+
+**注册到 OpenCode**
+
+```powershell
+opencode mcp add ab-kb --global `
+  --env AGENTBOARD_HOME=D:\AgentBoardData `
+  -- "D:\AgentBoard\scripts\agentboard-mcp.cmd" kb
+opencode mcp list   # ✓ ab-kb connected
+```
+
+配置写入 `~/.config/opencode/opencode.jsonc` 的 `mcp.servers.ab-kb`。工具名在 OpenCode 中为 `ab-kb_kb_*`。
+
+**api-doctor Agent**
+
+- 已更新为优先使用 `ab-kb_*` MCP 工具；CLI / 插件作为兜底。
+- `edit: ask`（最小修复前确认）；`shell: ask`（运行检查前确认）。
+- 推荐流程：
+  ```text
+  kb_ocr_screenshot / kb_ocr_text
+    → kb_api_lookup
+    → kb_search / kb_run / kb_similar_failures / kb_known_fix
+    → 页面源码确认 → 最小修复 → 运行检查
+    → kb_save_note（插件已保存时跳过）
+  ```
+
+**OCR 结果保存为排查记录**
+
+- OpenCode 插件调用 `api-diagnose --save`：有接口 / 状态码 / 相似失败时自动保存。
+- 行为：如果诊断里有相似执行记录，自动关联到第一条 run；否则保存为独立 `annotation` 文档。
+- Agent 也可调用 `ab-kb_kb_save_note` 补充保存。
+- API：`POST /api/kb/ocr/save { projectId, markdown, runId?, title? }`。
+- 保存后的文档会进入知识库检索，可在「检索」Tab 搜到。
+
+**验收**
+
+- `opencode mcp list` 显示 `ab-kb connected`。
+- MCP 客户端可列出 11 个工具并成功调用 `kb_api_lookup` / `kb_ocr_text` / `kb_similar_failures` / `kb_save_note`。
+- 在 OpenCode 聊天粘贴 curl 或图片：插件自动 OCR、反查页面、注入预检、切到 api-doctor、保存排查记录。
+- 截图 OCR 得到 `POST /developApp/createApp`、HTTP 500，并反查页面 + 相似失败。
+- `api-doctor` 已通过 `opencode debug agents` 校验。
 
 ---
 
@@ -1498,7 +1679,8 @@ AgentBoard/
 │  │  ├─ main.py                # serve / gui 入口；窗口 / 任务栏图标与 AppUserModelID
 │  │  ├─ config.py              # %LOCALAPPDATA%\AgentBoard、token、多项目注册表
 │  │  ├─ schemas.py             # Agent / Skill / 项目 / 设置 / 浏览器请求模型
-│  │  ├─ api/                   # system / projects / agents / history / browser / test-cases / kb / api-index
+│  │  ├─ api/                   # system / projects / agents / history / browser / test-cases / kb / api-index / ocr
+│  │  ├─ mcp_kb.py              # ab-kb MCP：只读知识库 / 接口索引 / OCR 工具
 │  │  ├─ assets/agentboard.ico  # Windows 客户端图标
 │  │  └─ services/
 │  │     ├─ opencode.py         # 路径发现、多项目 Agent / Skill、reload、校验
@@ -1509,10 +1691,14 @@ AgentBoard/
 │  │     ├─ test_runner.py      # 用例执行与 KB 自动入库
 │  │     ├─ knowledge.py        # 知识库：蒸馏、脱敏、FTS5、错误签名、备注
 │  │     ├─ api_index.py        # 项目接口 → 调用页面 / 路由索引
+│  │     ├─ api_diagnose.py     # 截图 OCR 文本 → 接口 → 页面 / 历史失败诊断
+│  │     ├─ ocr.py              # RapidOCR 封装与可选依赖降级
 │  │     └─ frontmatter.py      # YAML frontmatter 读写
 │  ├─ tests/                    # pytest（agents / skills / projects / backup / browser / tests / kb）
 │  └─ pyproject.toml
-├─ scripts/                     # client.ps1 / client.bat / dev.ps1 / build.ps1
+├─ integrations/                 # OpenCode 插件（api-doctor 自动触发）
+│  └─ opencode-api-doctor/       # 截图/curl → OCR → 诊断 → 保存 → 切 Agent
+├─ scripts/                     # client.ps1 / client.bat / dev.ps1 / build.ps1 / api-diagnose.cmd / agentboard-mcp.cmd
 ├─ .gitignore
 └─ README.md
 ```
@@ -1545,7 +1731,7 @@ Python 依赖统一用 `uv` 管理，锁 `uv.lock`。
 | **Phase 0**（3–5 天） | 技术验证：pywebview + FastAPI 起窗口；写一个 Agent / Command / Skill；用 CLI 加一个 MCP；配置一个自定义 provider 并同步到 OpenCode；使用内置 `bge-small-zh-v1.5` 验证 sqlite-vec；**启动 main + bm 并用 Playwright 打开页面拿到 console**；回滚成功 | 全局配置可被安全修改并恢复；自定义模型在 `opencode models` 中可见；本地向量检索跑通；浏览器能拿到 console / 页面截图 |
 | **Phase 0.5**（已完成） | 多项目目录、AgentBoard 项目级备份、切换项目全局切换、Skill 本地新建 / 远程导入、固定布局、桌面图标 | 项目可增删改 / 切换并自动 reload；项目级内容不写入项目目录；Skill 可从 GitHub / zip 导入并写入目标作用域 |
 | **Phase 1**（3 周） | v0.1 基础设施：Pack 模型、Agent / Command / Skill 管理、MCP 增删改查与测试、模型配置 v1（provider / 自定义模型 / Embedding / 角色绑定 / 同步 OpenCode）、bw-web 导入、diff / apply / rollback、Doctor | 导入 bw-web，一键应用，`opencode debug agents` + `mcp list` 通过，可回滚 |
-| **Phase 2.0**（已完成 2026-12-01） | 测试执行经验知识库 v1 + 项目接口 → 页面索引 v1：用例卡 / 执行卡 / 错误签名 / 排查记录，自动入库与回填、脱敏、FTS5 trigram、知识库页、检索 API；按项目扫描接口与调用页面 | 已有执行记录可回填；搜索失败步骤能返回 `run:<id>#step-<n>` 引用；接口路径能反查到页面 / 路由 |
+| **Phase 2.0**（已完成 2026-12-01） | 测试执行经验知识库 v1 + 项目接口 → 页面索引 v1 + 截图 OCR 排障 v1：用例卡 / 执行卡 / 错误签名 / 排查记录，自动入库与回填、脱敏、FTS5 trigram、知识库页、检索 API；按项目扫描接口与调用页面；RapidOCR + api-doctor Agent + ab-kb MCP + OCR 记录保存 | 已有执行记录可回填；搜索失败步骤能返回 `run:<id>#step-<n>` 引用；接口路径能反查到页面 / 路由；截图能识别接口并生成排查报告 |
 | **Phase 2**（4 周） | v0.2 精确上下文：知识库后续（KB MCP、Agent 绑定、失败→通过验证、评测集、hybrid 向量检索）、`ab-bw-catalog`、`ab-bw-i18n`、`ab-bw-api`、`ab-bw-impact`；第一批 5 个 Agent | KB MCP 可被 Agent 调用并带引用；hybrid 在评测集上优于纯 FTS；能查到 app / ODM / i18n key / 接口类型 / 影响面 |
 | **Phase 3**（4 周） | v0.3 开发 / 调试 / 自测：Dev Cockpit（启动 / 端口 / 日志 / 环境）、`ab-bw-checks`、Browser Lab、`bw-fe-debug` / `bw-fe-test` / `bw-fe-verify`、Definition of Done | 走通一次完整闭环：起 main + 子应用 → 打开页面 → 复现错误 → 修复 → 跑检查 → 重新验证 → 产出证据包 |
 | **Phase 4**（3 周） | v0.4 经验闭环：Error KB、云效缺陷闭环、组件目录、视觉 / RTL / a11y / 性能、发布检查 | 一个云效缺陷可以从读取、复现、修复到验证闭环；关键页面有截图 / RTL / a11y 证据 |
@@ -1582,6 +1768,7 @@ Python 依赖统一用 `uv` 管理，锁 `uv.lock`。
 | 市场 API 鉴权 / 不稳定 | 多源聚合；内置精选索引可离线；GitHub / 手动导入兜底 |
 | 模型密钥与成本 | keyring；按角色限额；记录 token / 成本；支持本地模型 |
 | 中文 KB 检索差 | jieba 预分词 + FTS5；hybrid 向量检索；30 条评测集回归 |
+| OCR 误识别接口 / 状态码 | 状态码 `o/0`、`S/5` 归一化；路径必须与 API 索引匹配；无匹配时提示手动粘贴接口路径 |
 | 向量模型体积 / 内存 | 默认 `bge-small-zh-v1.5`（~90MB）随安装包内置；MCP 懒加载；失败降级 FTS |
 | 换 embedding 模型需重建索引 | 向量表按模型 / 维度 / 分块版本化；后台重建；旧索引继续服务 |
 | sqlite-vec 兼容性 | 使用 win_amd64 wheel；小集合用 NumPy 暴力检索兜底 |

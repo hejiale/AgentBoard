@@ -19,6 +19,7 @@ from agentboard.api import (
     browser,
     history,
     knowledge,
+    ocr,
     projects,
     system,
     test_cases,
@@ -165,6 +166,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(test_cases.router, prefix="/api")
     app.include_router(knowledge.router, prefix="/api")
     app.include_router(api_index.router, prefix="/api")
+    app.include_router(ocr.router, prefix="/api")
 
     @app.api_route(
         "/api/{full_path:path}",

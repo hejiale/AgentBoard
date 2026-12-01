@@ -249,6 +249,21 @@ class ApiIndexScanPayload(BaseModel):
     force: bool = True
 
 
+class OcrDiagnosePayload(BaseModel):
+    projectId: str | None = Field(default=None, max_length=80)
+    imageBase64: str | None = Field(default=None, max_length=25_000_000)
+    imagePath: str | None = Field(default=None, max_length=2000)
+    text: str | None = Field(default=None, max_length=50_000)
+    filename: str | None = Field(default=None, max_length=200)
+
+
+class OcrSavePayload(BaseModel):
+    projectId: str | None = Field(default=None, max_length=80)
+    markdown: str = Field(min_length=1, max_length=100_000)
+    title: str = Field(default="截图排查", max_length=200)
+    runId: str | None = Field(default=None, max_length=120)
+
+
 class KBErrorUpdatePayload(BaseModel):
     status: Literal["open", "known", "fixed"] | None = None
     rootCause: str | None = Field(default=None, max_length=4000)

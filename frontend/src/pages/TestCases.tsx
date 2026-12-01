@@ -394,20 +394,18 @@ export default function TestCases({ session }: Props) {
     {
       title: '用例',
       dataIndex: 'name',
-      width: 220,
       render: (_value, record) => (
         <div className="min-w-0">
-          <div className="truncate text-[13px] font-semibold">{record.name}</div>
-          <div className="ab-code mt-0.5 truncate text-[10px] text-muted">{record.id}</div>
+          <div className="text-[13px] font-semibold">{record.name}</div>
+          <div className="ab-code mt-0.5 text-[10px] text-muted">{record.id}</div>
         </div>
       ),
     },
     {
       title: '项目',
       dataIndex: 'projectId',
-      width: 110,
       render: (value: string) => (
-        <Tag variant="filled" className="!m-0">
+        <Tag variant="filled" className="!m-0 whitespace-nowrap">
           {projectNames.get(value) ?? value}
         </Tag>
       ),
@@ -415,10 +413,8 @@ export default function TestCases({ session }: Props) {
     {
       title: '本地路径',
       dataIndex: 'url',
-      width: 260,
-      ellipsis: true,
       render: (value: string) => (
-        <span className="ab-code block truncate text-[11px]" title={value}>
+        <span className="ab-code block break-all text-[11px]" title={value}>
           {value}
         </span>
       ),
@@ -426,10 +422,9 @@ export default function TestCases({ session }: Props) {
     {
       title: '登录',
       key: 'login',
-      width: 120,
       render: (_value, record) => (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="ab-code truncate text-[11px]">{record.username || '未设置'}</span>
+        <div className="flex flex-wrap items-center gap-1.5 whitespace-nowrap">
+          <span className="ab-code text-[11px]">{record.username || '未设置'}</span>
           {record.hasPassword && (
             <Tag variant="filled" color="green" className="!m-0 !text-[10px]">
               有密码
@@ -441,19 +436,18 @@ export default function TestCases({ session }: Props) {
     {
       title: '更新时间',
       dataIndex: 'updatedAt',
-      width: 150,
       render: (value: string) => (
-        <span className="ab-code text-[10px] text-muted">{formatTime(value)}</span>
+        <span className="ab-code whitespace-nowrap text-[10px] text-muted">
+          {formatTime(value)}
+        </span>
       ),
     },
     {
       title: '',
       key: 'actions',
-      width: 200,
       align: 'right',
-      fixed: 'right',
       render: (_value, record) => (
-        <Space size={2}>
+        <Space size={2} className="whitespace-nowrap">
           <Button
             size="small"
             type="text"
@@ -579,8 +573,7 @@ export default function TestCases({ session }: Props) {
             loading={loading}
             pagination={false}
             size="middle"
-            tableLayout="fixed"
-            scroll={{ x: 1120 }}
+            tableLayout="auto"
           />
         )}
       </div>

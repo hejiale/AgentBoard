@@ -25,7 +25,14 @@ def _project(tmp_path: Path) -> Path:
                             "summary": "订单列表",
                             "tags": ["订单"],
                         }
-                    }
+                    },
+                    "/order/unused": {
+                        "get": {
+                            "operationId": "unusedOrders",
+                            "summary": "没有页面调用的接口",
+                            "tags": ["订单"],
+                        }
+                    },
                 }
             }
         ),
@@ -81,15 +88,38 @@ export default function Orders() {
 """,
     )
     _write(
+        root / "apps/demo/src/store/app/actions.ts",
+        """
+import { fetchOrders } from '@/api';
+export const createAppActions = () => ({
+  login: async () => {
+    await fetchOrders({});
+  },
+});
+""",
+    )
+    _write(
+        root / "apps/demo/src/pages/login/index.tsx",
+        """
+import { useAppStore } from '@/store/app';
+const login = useAppStore((state) => state.login);
+export default function Login() {
+  return <div onClick={login}>login</div>;
+}
+""",
+    )
+    _write(
         root / "apps/demo/src/router/useRoutes.tsx",
         """
 import { lazy } from 'react';
 import { withPageTranslation } from '@bw-web/i18n';
 const Pages = {
   Orders: withPageTranslation(lazy(() => import('@/pages/orders')), 'orders'),
+  Login: withPageTranslation(lazy(() => import('@/pages/login')), 'login'),
 };
 export const routes = [
   { path: '/orders', element: <Pages.Orders /> },
+  { path: '/login', element: <Pages.Login /> },
 ];
 """,
     )
@@ -106,7 +136,7 @@ def _app(tmp_path: Path):
 
 
 def test_api_index_scan_maps_endpoint_to_page(tmp_path: Path):
-    _, settings, client = _app(tmp_path)
+    app, settings, client = _app(tmp_path)
     project_id = settings.active_project_id
 
     config = client.get("/api/kb/api-index/config", params={"projectId": project_id})
@@ -137,6 +167,17 @@ def test_api_index_scan_maps_endpoint_to_page(tmp_path: Path):
     pages = endpoint["pages"]
     assert any(page["routePath"] == "/orders" for page in pages)
     assert any(page["pageFile"].endswith("pages/orders/index.tsx") for page in pages)
+    assert any(page["routePath"] == "/login" for page in pages)
+    assert any(page["evidence"] == "store action login" for page in pages)
+
+    gateway = app.state.api_index.lookup(
+        project_id,
+        "/api/base/order/list",
+        method="GET",
+        with_pages=True,
+    )
+    assert gateway["endpoints"]
+    assert gateway["endpoints"][0]["path"] == "/order/list"
 
     pasted = client.get(
         "/api/kb/api-index/search",
@@ -147,6 +188,19 @@ def test_api_index_scan_maps_endpoint_to_page(tmp_path: Path):
     )
     assert pasted.status_code == 200, pasted.text
     assert any(item["path"] == "/order/list" for item in pasted.json()["endpoints"])
+
+    visible = client.get(
+        "/api/kb/api-index/search",
+        params={"projectId": project_id, "q": "order"},
+    ).json()["endpoints"]
+    assert all(item["path"] != "/order/unused" for item in visible)
+    assert all(item["pageCount"] > 0 for item in visible)
+
+    all_endpoints = client.get(
+        "/api/kb/api-index/search",
+        params={"projectId": project_id, "q": "order", "withPages": "false"},
+    ).json()["endpoints"]
+    assert any(item["path"] == "/order/unused" for item in all_endpoints)
 
 
 def test_api_index_config_round_trip(tmp_path: Path):

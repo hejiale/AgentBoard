@@ -63,12 +63,13 @@ def search(
     projectId: str = Query(min_length=1, max_length=80),
     q: str = Query(default="", max_length=2000),
     method: str | None = Query(default=None, max_length=16),
+    withPages: bool = Query(default=True),
     limit: int = Query(default=100, ge=1, le=500),
     settings: Settings = Depends(get_settings),
     store: ApiIndexStore = Depends(get_api_index),
 ) -> dict[str, Any]:
     _require_project(settings, projectId)
-    return store.search(projectId, q, method, limit)
+    return store.search(projectId, q, method, limit, with_pages=withPages)
 
 
 @router.get("/stats")

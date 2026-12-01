@@ -19,6 +19,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator
+from urllib.parse import urlsplit
 
 from agentboard.config import Settings
 
@@ -53,6 +54,8 @@ _HEX_RE = re.compile(r"\b[0-9a-fA-F]{16,}\b")
 _BIG_NUMBER_RE = re.compile(r"\b\d{4,}\b")
 _SELECTOR_RE = re.compile(r"(?:text|css|role|label|placeholder)=([^\n]+)")
 _STEP_LINE_RE = re.compile(r"^\d+\. \[[^\]]+\] \S+ ")
+_SIGN_PATH_RE = re.compile(r"signStr\s+(/[^\s{]+)")
+_URL_RE_FOR_KB = re.compile(r"https?://[^\s\"'<>]+", re.IGNORECASE)
 
 _SECRET_PATTERNS = [
     (_JWT_RE, "<jwt>"),
@@ -717,6 +720,13 @@ class KnowledgeStore:
             if step["error"]:
                 lines.append(f"   错误：{redact_secrets(step['error'])}")
 
+        lines.extend(["", "## 请求接口"])
+        request_paths = self._request_paths(bundle["events"])
+        if not request_paths:
+            lines.append("（没有请求路径记录）")
+        for path, count in request_paths:
+            lines.append(f"- {path}（{count} 次）")
+
         lines.extend(["", "## 异常信号"])
         if not signals:
             lines.append("（没有 console error / pageerror / 失败请求）")
@@ -739,6 +749,31 @@ class KnowledgeStore:
                 f"{artifact['kind']}）"
             )
         return "\n".join(lines)
+
+    @staticmethod
+    def _request_paths(events: list[sqlite3.Row]) -> list[tuple[str, int]]:
+        counts: dict[str, int] = {}
+        for event in events:
+            text = str(event["text"] or "")
+            candidates: list[str] = []
+            candidates.extend(_SIGN_PATH_RE.findall(text))
+            for url in _URL_RE_FOR_KB.findall(text):
+                try:
+                    path = urlsplit(url).path
+                except ValueError:
+                    path = ""
+                if path:
+                    candidates.append(path)
+            for path in candidates:
+                value = path.split("?", 1)[0]
+                for prefix in ("/bw-api", "/api"):
+                    if value.startswith(prefix + "/"):
+                        value = value[len(prefix) :]
+                        break
+                if not value or value == "/" or len(value) > 300:
+                    continue
+                counts[value] = counts.get(value, 0) + 1
+        return sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:40]
 
     def _aggregate_events(self, events: list[sqlite3.Row]) -> list[dict[str, Any]]:
         groups: dict[tuple[str, str, str], dict[str, Any]] = {}
@@ -1392,6 +1427,60 @@ class KnowledgeStore:
             run_id=run_id,
         )
 
+    def similar_failures(self, run_id: str, limit: int = 5) -> list[dict[str, Any]]:
+        normalized = run_id
+        if not normalized.startswith("run:") and normalized.startswith("run-"):
+            normalized = f"run:{normalized}"
+        if normalized.startswith("run:"):
+            normalized = normalized[4:]
+        with self._lock, self._db() as connection:
+            signatures = [
+                row["signature_hash"]
+                for row in connection.execute(
+                    "SELECT signature_hash FROM kb_run_signatures WHERE run_id = ?",
+                    (normalized,),
+                ).fetchall()
+            ]
+            if not signatures:
+                return []
+            placeholders = ", ".join("?" for _ in signatures)
+            rows = connection.execute(
+                f"""
+                SELECT rs.run_id,
+                    COUNT(*) AS shared,
+                    MAX(s.normalized_text) AS sample,
+                    MAX(s.kind) AS kind
+                FROM kb_run_signatures rs
+                JOIN kb_error_signatures s
+                  ON s.signature_hash = rs.signature_hash
+                 AND s.project_id = rs.project_id
+                WHERE rs.signature_hash IN ({placeholders})
+                  AND rs.run_id != ?
+                GROUP BY rs.run_id
+                ORDER BY shared DESC
+                LIMIT ?
+                """,
+                [*signatures, normalized, max(1, min(int(limit), 20))],
+            ).fetchall()
+            result: list[dict[str, Any]] = []
+            for row in rows:
+                doc = connection.execute(
+                    "SELECT title, status FROM kb_documents WHERE id = ?",
+                    (f"run:{row['run_id']}",),
+                ).fetchone()
+                result.append(
+                    {
+                        "runId": row["run_id"],
+                        "title": doc["title"] if doc else row["run_id"],
+                        "status": doc["status"] if doc else "",
+                        "sharedSignatures": row["shared"],
+                        "sample": row["sample"],
+                        "kind": row["kind"],
+                        "citation": f"run:{row['run_id']}",
+                    }
+                )
+        return result
+
     def list_annotations(self, run_id: str) -> list[dict[str, Any]]:
         with self._lock, self._db() as connection:
             rows = connection.execute(
@@ -1399,6 +1488,64 @@ class KnowledgeStore:
                 (run_id,),
             ).fetchall()
         return [self._annotation_row(row) for row in rows]
+
+    def add_ocr_note(
+        self,
+        project_id: str,
+        content: str,
+        *,
+        title: str = "截图排查",
+        run_id: str | None = None,
+        author: str = "ocr",
+    ) -> dict[str, Any]:
+        """Persist an OCR diagnosis as a run note or a standalone KB document."""
+
+        content = (content or "").strip()
+        if not content:
+            raise ValueError("排查报告不能为空")
+        if run_id:
+            annotation = self.add_annotation(run_id, "note", content, author=author)
+            return {
+                **annotation,
+                "documentId": f"note:{annotation['id']}",
+                "standalone": False,
+            }
+
+        collection_id = self.ensure_collection(project_id)
+        note_id = f"note-{uuid.uuid4().hex[:12]}"
+        now = _now()
+        document_content = "\n".join(
+            [
+                f"# {title}",
+                f"- 项目：{project_id}",
+                f"- 作者：{author}",
+                "",
+                content,
+            ]
+        )
+        self._upsert_document(
+            doc_id=f"note:{note_id}",
+            collection_id=collection_id,
+            project_id=project_id,
+            source_type="annotation",
+            source_ref=f"ocr:{note_id}",
+            title=title,
+            content=document_content,
+            status="",
+            page_url="",
+            metadata={"source": "ocr", "author": author},
+        )
+        return {
+            "id": note_id,
+            "runId": "",
+            "projectId": project_id,
+            "kind": "note",
+            "author": author,
+            "content": content,
+            "createdAt": now,
+            "documentId": f"note:{note_id}",
+            "standalone": True,
+        }
 
     @staticmethod
     def _annotation_row(row: sqlite3.Row) -> dict[str, Any]:

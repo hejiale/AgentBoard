@@ -553,7 +553,37 @@ export interface KbApiRun {
 export interface KbApiStats {
   projectId: string;
   endpoints: number;
+  mappedEndpoints: number;
   edges: number;
   pages: number;
   lastRun: KbApiRun | null;
+}
+
+export interface KbOcrHints {
+  method: string | null;
+  paths: string[];
+  status: number | null;
+  operationId: string | null;
+  errorLines: string[];
+  words: string[];
+}
+
+export interface KbOcrResult {
+  ok: boolean;
+  imagePath: string;
+  ocr: {
+    engine: string;
+    text: string;
+    lines: Array<{ text: string; score?: number }>;
+  };
+  hints: KbOcrHints;
+  endpoints: KbApiEndpoint[];
+  similar: KbSearchHit[];
+  errors: KbErrorSignature[];
+  diagnosis: {
+    summary: string;
+    tips: string[];
+    citations: string[];
+  };
+  markdown: string;
 }

@@ -137,6 +137,88 @@ def run_server(host: str, port: int) -> None:
     uvicorn.run(create_app(settings), host=host, port=port, log_level="info")
 
 
+def run_api_diagnose(args: argparse.Namespace) -> None:
+    """CLI entry used by the api-doctor agent and manual debugging."""
+
+    import json
+
+    from agentboard.services.api_diagnose import (
+        diagnose_image,
+        diagnose_text,
+        resolve_project,
+    )
+    from agentboard.services.api_index import ApiIndexStore
+    from agentboard.services.knowledge import KnowledgeStore
+    from agentboard.services.ocr import OcrUnavailable
+
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.stderr.reconfigure(encoding="utf-8")
+    except Exception:  # noqa: BLE001 - console may not support it
+        pass
+    if not args.image and not args.text:
+        raise SystemExit("请提供截图路径，或使用 --text 传入 OCR 文本")
+    settings = Settings()
+    try:
+        project = resolve_project(settings, args.project, args.project_path)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    knowledge = KnowledgeStore(settings)
+    api_index = ApiIndexStore(settings)
+    try:
+        if args.text:
+            result = diagnose_text(
+                args.text,
+                str(project["id"]),
+                settings,
+                knowledge,
+                api_index,
+            )
+        else:
+            result = diagnose_image(
+                Path(args.image),
+                str(project["id"]),
+                settings,
+                knowledge,
+                api_index,
+            )
+    except OcrUnavailable as exc:
+        raise SystemExit(str(exc)) from exc
+    if args.save:
+        has_signal = bool(
+            result.get("endpoints")
+            or result.get("errors")
+            or result.get("similar")
+            or (result.get("hints") or {}).get("status")
+        )
+        if has_signal:
+            run_id = next(
+                (
+                    hit.get("runId")
+                    for hit in result.get("similar", [])
+                    if hit.get("runId")
+                ),
+                None,
+            )
+            try:
+                result["savedNote"] = knowledge.add_ocr_note(
+                    str(project["id"]),
+                    result["markdown"],
+                    title=args.title,
+                    run_id=run_id,
+                    author="api-doctor",
+                )
+            except Exception as exc:  # noqa: BLE001 - diagnosis must still print
+                result["saveError"] = str(exc)
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        print(result["markdown"])
+        note = result.get("savedNote")
+        if note:
+            print(f"\n---\n已保存到知识库：{note['documentId']}")
+
+
 def cli() -> None:
     parser = argparse.ArgumentParser(prog="agentboard", description="AgentBoard local workbench")
     sub = parser.add_subparsers(dest="command")
@@ -147,9 +229,20 @@ def cli() -> None:
             "--port", type=int, default=int(os.environ.get("AGENTBOARD_PORT", DEFAULT_PORT))
         )
         cmd.add_argument("--strict-port", action="store_true")
+    diagnose = sub.add_parser("api-diagnose")
+    diagnose.add_argument("image", nargs="?", default="")
+    diagnose.add_argument("--text", default="")
+    diagnose.add_argument("--project", default="")
+    diagnose.add_argument("--project-path", default="")
+    diagnose.add_argument("--save", action="store_true")
+    diagnose.add_argument("--title", default="截图排查")
+    diagnose.add_argument("--json", action="store_true")
     args = parser.parse_args()
 
     command = args.command or "gui"
+    if command == "api-diagnose":
+        run_api_diagnose(args)
+        return
     host = getattr(args, "host", "127.0.0.1")
     preferred = getattr(args, "port", DEFAULT_PORT)
     port = preferred if getattr(args, "strict_port", False) else _resolve_port(host, preferred)

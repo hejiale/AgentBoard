@@ -51,6 +51,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "src/pages",
         "src/components",
     ],
+    "storeDirs": ["apps/*/src/store", "src/store"],
     "serviceDirs": ["packages/network/src/services", "src/services", "src/api"],
     "swaggerDirs": ["packages/network/src/swagger", "swagger", "src/swagger"],
     "routerFiles": [
@@ -64,7 +65,15 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "exclude": DEFAULT_EXCLUDES,
 }
 
-LIST_KEYS = ("apiDirs", "pageDirs", "serviceDirs", "swaggerDirs", "routerFiles", "exclude")
+LIST_KEYS = (
+    "apiDirs",
+    "pageDirs",
+    "storeDirs",
+    "serviceDirs",
+    "swaggerDirs",
+    "routerFiles",
+    "exclude",
+)
 HTTP_METHODS = {"get", "post", "put", "delete", "patch", "head", "options"}
 
 _REQUEST_RE = re.compile(r"@request\s+([A-Za-z]+)\s*:\s*(\S+)")
@@ -484,6 +493,9 @@ class ApiIndexStore:
                 **result["stats"],
                 "durationMs": duration_ms,
                 "endpoints": len(result["endpoints"]),
+                "mappedEndpoints": len(
+                    {edge["endpointId"] for edge in result["edges"]}
+                ),
                 "edges": len(result["edges"]),
                 "pages": len({edge["pageFile"] for edge in result["edges"]}),
             }
@@ -512,6 +524,9 @@ class ApiIndexStore:
         )
         page_files = _iter_files(
             root, config.get("pageDirs", []), (".ts", ".tsx", ".js", ".jsx"), excludes
+        )
+        store_files = _iter_files(
+            root, config.get("storeDirs", []), (".ts", ".tsx"), excludes
         )
         service_files = _iter_files(
             root, config.get("serviceDirs", []), (".ts", ".tsx"), excludes
@@ -548,17 +563,21 @@ class ApiIndexStore:
         wrappers = self._wrappers(root, api_files, service_files)
         routes = self._routes(root, router_files)
         lookup = self._build_endpoint_lookup(endpoints)
+        store_actions = self._store_actions(root, store_files, wrappers, lookup)
         known_files = {
             str(file.relative_to(root)).replace("\\", "/")
             for file in (*page_files, *api_files, *router_files)
         }
-        edges = self._page_edges(root, page_files, wrappers, routes, lookup, known_files)
+        edges = self._page_edges(
+            root, page_files, wrappers, routes, lookup, known_files, store_actions
+        )
         return {
             "endpoints": list(endpoints.values()),
             "edges": edges,
             "stats": {
                 "apiFiles": len(api_files),
                 "pageFiles": len(page_files),
+                "storeFiles": len(store_files),
                 "serviceFiles": len(service_files),
                 "swaggerFiles": len(swagger_files),
                 "routerFiles": len(router_files),
@@ -827,6 +846,13 @@ class ApiIndexStore:
             entries = list(_ROUTE_PATH_RE.finditer(text))
             for index, match in enumerate(entries):
                 route_path = (match.group(1) or constants.get(match.group(2), "")).strip()
+                route_path = re.sub(
+                    r"\$\{PAGE_PATHS\.([A-Za-z0-9_]+)\}",
+                    lambda item: constants.get(
+                        f"PAGE_PATHS.{item.group(1)}", item.group(0)
+                    ),
+                    route_path,
+                )
                 if not route_path or route_path.startswith("*"):
                     continue
                 end = entries[index + 1].start() if index + 1 < len(entries) else len(text)
@@ -897,6 +923,52 @@ class ApiIndexStore:
                     return str(candidate).replace("\\", "/")
         return ""
 
+    def _store_actions(
+        self,
+        root: Path,
+        store_files: list[Path],
+        wrappers: dict[tuple[str, str], list[dict[str, Any]]],
+        lookup: dict[tuple[str, ...], str],
+    ) -> dict[tuple[str, str], list[str]]:
+        """Map zustand/object store actions to API endpoints.
+
+        ``login: async () => { await baseLogin(...) }`` becomes
+        ``(app, "login") -> [endpoint id]`` so a page using
+        ``useStore((state) => state.login)`` can be linked precisely.
+        """
+
+        result: dict[tuple[str, str], set[str]] = {}
+        for file in store_files:
+            app = _app_name(file, root)
+            text = _read(file)
+            imported: set[str] = set()
+            for match in _IMPORT_RE.finditer(text):
+                if not match.group(2).startswith("@/api"):
+                    continue
+                imported.update(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", match.group(1)))
+            if not imported:
+                continue
+            actions = list(
+                re.finditer(
+                    r"^\s{2}([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(?:async\s*)?\(",
+                    text,
+                    re.MULTILINE,
+                )
+            )
+            for index, match in enumerate(actions):
+                name = match.group(1)
+                end = actions[index + 1].start() if index + 1 < len(actions) else len(text)
+                body = text[match.start() : end]
+                for wrapper in imported:
+                    if not re.search(rf"\b{re.escape(wrapper)}\s*\(", body):
+                        continue
+                    entries = wrappers.get((app, wrapper)) or wrappers.get(("", wrapper))
+                    for entry in entries or []:
+                        endpoint_id = self._endpoint_id_for(entry, lookup)
+                        if endpoint_id:
+                            result.setdefault((app, name), set()).add(endpoint_id)
+        return {key: sorted(value) for key, value in result.items()}
+
     # ------------------------------------------------------------- page edges
     def _page_edges(
         self,
@@ -906,6 +978,7 @@ class ApiIndexStore:
         routes: dict[str, list[str]],
         lookup: dict[tuple[str, ...], str],
         known_files: set[str],
+        store_actions: dict[tuple[str, str], list[str]],
     ) -> list[dict[str, Any]]:
         edges: list[dict[str, Any]] = []
         seen: set[tuple[str, str, str]] = set()
@@ -956,16 +1029,46 @@ class ApiIndexStore:
                             }
                         )
 
+            action_names = set(
+                re.findall(r"\bstate\.([A-Za-z_][A-Za-z0-9_]*)", text)
+            )
+            action_names.update(
+                re.findall(r"\bgetState\(\)\.([A-Za-z_][A-Za-z0-9_]*)", text)
+            )
+            for block in re.findall(
+                r"const\s*\{([^}]*)\}\s*=\s*use[A-Za-z0-9_]*Store", text
+            ):
+                action_names.update(
+                    re.findall(r"[A-Za-z_][A-Za-z0-9_]*", block)
+                )
+            for action in action_names:
+                for endpoint_id in store_actions.get((app, action), []):
+                    route = route_paths[0] if route_paths else ""
+                    key = (endpoint_id, relative, route)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    file_endpoints.setdefault(relative, set()).add(endpoint_id)
+                    edges.append(
+                        {
+                            "endpointId": endpoint_id,
+                            "app": app,
+                            "pageFile": relative,
+                            "routePath": route,
+                            "confidence": "high",
+                            "evidence": f"store action {action}",
+                        }
+                    )
+
         # A page often calls an API through a local component (modal, tab,
         # table widget).  Propagate component edges up to the importing page so
         # the result answers "which page should I open?" rather than only
         # naming the component file.
-        for _ in range(3):
+        for _ in range(5):
             changed = False
             for file in page_files:
                 relative = str(file.relative_to(root)).replace("\\", "/")
-                if "/src/pages/" not in f"/{relative}":
-                    continue
+                visible = "/src/pages/" in f"/{relative}"
                 route_paths = self._route_paths_for(relative, routes)
                 route = route_paths[0] if route_paths else ""
                 app = _app_name(file, root)
@@ -979,12 +1082,16 @@ class ApiIndexStore:
                     if not dependency:
                         continue
                     for endpoint_id in file_endpoints.get(dependency, set()):
+                        if endpoint_id in file_endpoints.get(relative, set()):
+                            continue
+                        file_endpoints.setdefault(relative, set()).add(endpoint_id)
+                        changed = True
+                        if not visible:
+                            continue
                         key = (endpoint_id, relative, route)
                         if key in seen:
                             continue
                         seen.add(key)
-                        file_endpoints.setdefault(relative, set()).add(endpoint_id)
-                        changed = True
                         edges.append(
                             {
                                 "endpointId": endpoint_id,
@@ -1003,7 +1110,7 @@ class ApiIndexStore:
     def _local_import_sources(text: str) -> list[str]:
         sources: list[str] = []
         for match in re.finditer(
-            r"import\s+(?:[^'\"]*?\s+from\s+)?['\"]([^'\"]+)['\"]", text
+            r"(?:import|export)\s+(?:[^'\"]*?\s+from\s+)?['\"]([^'\"]+)['\"]", text
         ):
             source = match.group(1)
             if source.startswith("./") or source.startswith("../") or source.startswith("@/"):
@@ -1119,6 +1226,7 @@ class ApiIndexStore:
         query: str = "",
         method: str | None = None,
         limit: int = 100,
+        with_pages: bool = True,
     ) -> dict[str, Any]:
         clauses = ["project_id = ?"]
         params: list[Any] = [project_id]
@@ -1134,6 +1242,10 @@ class ApiIndexStore:
         if method:
             clauses.append("method = ?")
             params.append(method.upper())
+        if with_pages:
+            clauses.append(
+                "EXISTS (SELECT 1 FROM kb_api_pages p WHERE p.endpoint_id = e.id)"
+            )
         params.append(max(1, min(int(limit), 500)))
         with self._lock, self._db() as connection:
             rows = connection.execute(
@@ -1189,6 +1301,51 @@ class ApiIndexStore:
             )
         return {"query": query, "count": len(items), "endpoints": items}
 
+    @staticmethod
+    def _query_variants(query: str) -> list[str]:
+        value = (query or "").strip()
+        if "://" in value:
+            try:
+                value = urlsplit(value).path
+            except ValueError:
+                pass
+        value = value.split("?", 1)[0]
+        result = [value]
+        stripped = value
+        for prefix in ("/bw-api", "/api"):
+            if stripped.startswith(prefix + "/"):
+                stripped = stripped[len(prefix) :]
+                result.append(stripped)
+                break
+        parts = [part for part in stripped.split("/") if part]
+        for index in range(1, min(4, len(parts))):
+            result.append("/" + "/".join(parts[index:]))
+        return list(dict.fromkeys(item for item in result if item))
+
+    def lookup(
+        self,
+        project_id: str,
+        query: str,
+        method: str | None = None,
+        limit: int = 20,
+        with_pages: bool = True,
+    ) -> dict[str, Any]:
+        """Lookup with gateway-prefix fallback (``/api/base/...`` -> ``/...``)."""
+
+        for candidate in self._query_variants(query):
+            result = self.search(
+                project_id,
+                candidate,
+                method=method,
+                limit=limit,
+                with_pages=with_pages,
+            )
+            if result["endpoints"]:
+                result["query"] = query
+                result["matchedQuery"] = candidate
+                return result
+        return {"query": query, "count": 0, "endpoints": []}
+
     # ------------------------------------------------------------------- stats
     @staticmethod
     def _normalize_query(query: str) -> tuple[str, str | None]:
@@ -1214,6 +1371,11 @@ class ApiIndexStore:
                 "SELECT COUNT(*) FROM kb_api_endpoints WHERE project_id = ?",
                 (project_id,),
             ).fetchone()[0]
+            mapped_endpoints = connection.execute(
+                "SELECT COUNT(DISTINCT endpoint_id) FROM kb_api_pages "
+                "WHERE project_id = ?",
+                (project_id,),
+            ).fetchone()[0]
             edges = connection.execute(
                 "SELECT COUNT(*) FROM kb_api_pages WHERE project_id = ?",
                 (project_id,),
@@ -1233,6 +1395,7 @@ class ApiIndexStore:
         return {
             "projectId": project_id,
             "endpoints": endpoints,
+            "mappedEndpoints": mapped_endpoints,
             "edges": edges,
             "pages": pages,
             "lastRun": (

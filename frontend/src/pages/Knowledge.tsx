@@ -150,6 +150,71 @@ function AnnotationList({ items }: { items: KbAnnotation[] }) {
   );
 }
 
+function ApiEndpointCard({ endpoint }: { endpoint: KbApiEndpoint }) {
+  return (
+    <div className="ab-card rounded-xl px-4 py-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <Tag
+          variant="filled"
+          color={METHOD_COLORS[endpoint.method] ?? 'default'}
+          className="!m-0 !text-[10px]"
+        >
+          {endpoint.method}
+        </Tag>
+        <span className="ab-code break-all text-[12px] font-semibold">
+          {endpoint.path}
+        </span>
+        {endpoint.operationId && (
+          <span className="ab-code text-[10px] text-muted">
+            {endpoint.operationId}
+          </span>
+        )}
+        {endpoint.summary && <span className="text-[12px]">{endpoint.summary}</span>}
+        {endpoint.tags && (
+          <Tag variant="filled" className="!m-0 !text-[10px]">
+            {endpoint.tags}
+          </Tag>
+        )}
+        <span className="text-[10px] text-muted">{endpoint.domain}</span>
+        <span className="ml-auto text-[10px] text-muted">
+          {endpoint.pageCount} 个页面
+        </span>
+      </div>
+      <div className="mt-2 space-y-1.5">
+        {endpoint.pages.slice(0, 6).map((page) => (
+          <div
+            key={`${endpoint.id}:${page.pageFile}:${page.routePath}`}
+            className="flex flex-wrap items-center gap-2 text-[11px]"
+          >
+            <Tag
+              variant="filled"
+              color={page.routePath ? 'green' : 'default'}
+              className="!m-0 !text-[10px]"
+            >
+              {page.routePath || '全局组件'}
+            </Tag>
+            <span className="ab-code break-all text-muted" title={page.evidence}>
+              {page.pageFile}
+            </span>
+            <span className="text-[10px] text-muted">
+              {page.confidence === 'high'
+                ? '直接调用'
+                : page.confidence === 'medium'
+                  ? '间接引用'
+                  : '弱关联'}
+            </span>
+          </div>
+        ))}
+        {endpoint.pages.length > 6 && (
+          <div className="text-[10px] text-muted">
+            还有 {endpoint.pages.length - 6} 个页面
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export default function Knowledge({ session }: Props) {
   const { message } = AntApp.useApp();
   const [stats, setStats] = useState<KbStats | null>(null);
@@ -277,11 +342,11 @@ export default function Knowledge({ session }: Props) {
     try {
       const data = await postJson<{
         ok: boolean;
-        stats: { endpoints: number; edges: number; pages: number };
+        stats: { endpoints: number; mappedEndpoints: number; edges: number; pages: number };
       }>('/kb/api-index/scan', { projectId });
       if (data.ok) {
         message.success(
-          `接口索引扫描完成：${data.stats.endpoints} 个接口，${data.stats.edges} 条页面关联`,
+          `接口索引扫描完成：${data.stats.mappedEndpoints} 个接口有调用页面，${data.stats.edges} 条关联`,
         );
       }
       await fetchApiConfig(projectId);
@@ -853,7 +918,7 @@ export default function Knowledge({ session }: Props) {
                     </Button>
                     <span className="text-[11px] text-muted">
                       {apiStats
-                        ? `${apiStats.endpoints} 个接口 · ${apiStats.edges} 条页面关联 · ${apiStats.pages} 个页面`
+                        ? `${apiStats.mappedEndpoints} 个有页面 · ${apiStats.endpoints} 个接口 · ${apiStats.edges} 条页面关联 · ${apiStats.pages} 个页面`
                         : '尚未扫描'}
                       {apiConfig?.autoScan ? ' · 自动扫描已开启' : ' · 自动扫描已关闭'}
                     </span>
@@ -894,82 +959,7 @@ export default function Knowledge({ session }: Props) {
                     </div>
                   ) : (
                     apiEndpoints.map((endpoint) => (
-                      <div
-                        key={endpoint.id}
-                        className="ab-card rounded-xl px-4 py-3"
-                      >
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Tag
-                            variant="filled"
-                            color={METHOD_COLORS[endpoint.method] ?? 'default'}
-                            className="!m-0 !text-[10px]"
-                          >
-                            {endpoint.method}
-                          </Tag>
-                          <span className="ab-code break-all text-[12px] font-semibold">
-                            {endpoint.path}
-                          </span>
-                          {endpoint.operationId && (
-                            <span className="ab-code text-[10px] text-muted">
-                              {endpoint.operationId}
-                            </span>
-                          )}
-                          {endpoint.summary && (
-                            <span className="text-[12px]">{endpoint.summary}</span>
-                          )}
-                          {endpoint.tags && (
-                            <Tag variant="filled" className="!m-0 !text-[10px]">
-                              {endpoint.tags}
-                            </Tag>
-                          )}
-                          <span className="text-[10px] text-muted">{endpoint.domain}</span>
-                          <span className="ml-auto text-[10px] text-muted">
-                            {endpoint.pageCount > 0
-                              ? `${endpoint.pageCount} 个页面`
-                              : '未关联页面'}
-                          </span>
-                        </div>
-                        <div className="mt-2 space-y-1.5">
-                          {endpoint.pages.length === 0 ? (
-                            <div className="text-[11px] text-muted">
-                              暂未找到调用页面（可能是全局布局 / 请求封装，或扫描路径未覆盖）。
-                            </div>
-                          ) : (
-                            endpoint.pages.slice(0, 6).map((page) => (
-                              <div
-                                key={`${endpoint.id}:${page.pageFile}:${page.routePath}`}
-                                className="flex flex-wrap items-center gap-2 text-[11px]"
-                              >
-                                <Tag
-                                  variant="filled"
-                                  color={page.routePath ? 'green' : 'default'}
-                                  className="!m-0 !text-[10px]"
-                                >
-                                  {page.routePath || '全局组件'}
-                                </Tag>
-                                <span
-                                  className="ab-code break-all text-muted"
-                                  title={page.evidence}
-                                >
-                                  {page.pageFile}
-                                </span>
-                                <span className="text-[10px] text-muted">
-                                  {page.confidence === 'high'
-                                    ? '直接调用'
-                                    : page.confidence === 'medium'
-                                      ? '间接引用'
-                                      : '弱关联'}
-                                </span>
-                              </div>
-                            ))
-                          )}
-                          {endpoint.pages.length > 6 && (
-                            <div className="text-[10px] text-muted">
-                              还有 {endpoint.pages.length - 6} 个页面
-                            </div>
-                          )}
-                        </div>
-                      </div>
+                      <ApiEndpointCard key={endpoint.id} endpoint={endpoint} />
                     ))
                   )}
                 </div>
