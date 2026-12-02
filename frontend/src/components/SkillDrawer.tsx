@@ -125,6 +125,7 @@ export default function SkillDrawer({
     kind: 'skill',
     onDone: (job) => {
       createForm.setFieldsValue({ body: job.markdown ?? '' });
+      (job.warnings ?? []).forEach((warning) => message.warning(warning));
       message.success('AI 已生成正文，请检查后保存');
     },
     onError: (content) => message.error(content),

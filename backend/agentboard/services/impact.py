@@ -251,7 +251,7 @@ class ImpactService:
         seen: set[str] = set()
         for path in paths:
             result = self.api_index.lookup(
-                project_id, path, limit=5, with_pages=False
+                project_id, path, limit=5, with_pages=True
             )
             for endpoint in result.get("endpoints", []):
                 endpoint_id = str(endpoint.get("id") or "")
@@ -290,7 +290,7 @@ class ImpactService:
                 continue
             haystack = "\n".join(
                 str(case.get(key) or "")
-                for key in ("name", "url", "description", "steps")
+                for key in ("name", "url", "description", "steps", "tags")
             ).lower()
             matches = [needle for needle in lowered if needle in haystack]
             if not matches:

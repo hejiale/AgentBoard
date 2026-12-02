@@ -50,8 +50,8 @@ export const AGENT_TEMPLATES: AgentTemplate[] = [
 - \`ab-kb_kb_ocr_screenshot(imagePath)\` / \`ab-kb_kb_ocr_text(text)\`：截图或文本诊断。
 - \`ab-kb_kb_api_lookup(query)\`：接口 / URL / operationId → 页面、路由。
 - \`ab-kb_kb_search(query)\` / \`ab-kb_kb_run(runId)\` / \`ab-kb_kb_similar_failures(runId)\` / \`ab-kb_kb_known_fix(query)\`。
-- 本地兜底：运行 \`D:\\AgentBoard\\scripts\\api-diagnose.cmd "<截图路径>" --json\`；
-  或 \`D:\\AgentBoard\\scripts\\api-diagnose.cmd --text "<OCR 文本>" --json\`。
+- 本地兜底：运行 AgentBoard 安装目录下的 \`scripts\\api-diagnose.cmd "<截图路径>" --json\`；
+  或 \`scripts\\api-diagnose.cmd --text "<OCR 文本>" --json\`（也可用 \`agentboard api-diagnose\`）。
 - MCP 默认按当前 cwd 匹配项目；也可显式传 projectId。
 
 工作流：

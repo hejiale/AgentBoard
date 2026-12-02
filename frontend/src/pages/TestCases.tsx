@@ -18,6 +18,9 @@ import {
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
+  ApartmentOutlined,
+  BookOutlined,
+  CopyOutlined,
   DeleteOutlined,
   EditOutlined,
   ExperimentOutlined,
@@ -25,11 +28,14 @@ import {
   PlayCircleOutlined,
   ReloadOutlined,
   RobotOutlined,
+  ToolOutlined,
+  WarningOutlined,
 } from '@ant-design/icons';
 import type { SessionBootstrap } from '../api';
 import { api, postJson, putJson } from '../api';
 import type {
   TestCaseDetail,
+  TestCaseDraft,
   TestCaseList,
   TestCaseSaveResult,
   TestCaseSummary,
@@ -41,6 +47,49 @@ import { useGenerationJob } from '../hooks/useGenerationJob';
 
 interface Props {
   session: SessionBootstrap;
+  draft?: TestCaseDraft | null;
+  onDraftConsumed?: () => void;
+  onOpenKnowledge?: (query: string, tab?: string) => void;
+}
+
+interface ImpactResult {
+  endpoints?: Array<{
+    method?: string;
+    path?: string;
+    operationId?: string;
+    summary?: string;
+  }>;
+  pages?: Array<{ pageFile?: string; routePath?: string; app?: string }>;
+  services?: Array<{ file?: string; name?: string }>;
+  similar?: Array<{ runId?: string; score?: number }>;
+}
+
+interface ChecksInfo {
+  projectId: string;
+  hasPackageJson: boolean;
+  manager: string;
+  managerAvailable?: boolean;
+  scripts: Record<string, string>;
+  presets: string[];
+}
+
+interface CheckResult {
+  ok: boolean;
+  timeout: boolean;
+  preset: string;
+  command: string;
+  cwd: string;
+  durationMs: number;
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+}
+
+interface BatchResult {
+  caseId: string;
+  name: string;
+  status: TestRunStatus;
+  runId: string;
 }
 
 interface EditorState {
@@ -127,7 +176,12 @@ function EventList({
   );
 }
 
-export default function TestCases({ session }: Props) {
+export default function TestCases({
+  session,
+  draft,
+  onDraftConsumed,
+  onOpenKnowledge,
+}: Props) {
   const { message } = AntApp.useApp();
   const [form] = Form.useForm();
   const [cases, setCases] = useState<TestCaseSummary[]>([]);
@@ -135,6 +189,7 @@ export default function TestCases({ session }: Props) {
   const [projectFilter, setProjectFilter] = useState(
     session.activeProjectId || 'all',
   );
+  const [tagFilter, setTagFilter] = useState('all');
   const [keyword, setKeyword] = useState('');
   const [editor, setEditor] = useState<EditorState>({
     open: false,
@@ -151,12 +206,34 @@ export default function TestCases({ session }: Props) {
   const [runOpen, setRunOpen] = useState(false);
   const [runningCaseId, setRunningCaseId] = useState<string | null>(null);
   const [stopping, setStopping] = useState(false);
+  const [impactOpen, setImpactOpen] = useState(false);
+  const [impactLoading, setImpactLoading] = useState(false);
+  const [impact, setImpact] = useState<ImpactResult | null>(null);
+  const [checksOpen, setChecksOpen] = useState(false);
+  const [checksLoading, setChecksLoading] = useState(false);
+  const [checksInfo, setChecksInfo] = useState<ChecksInfo | null>(null);
+  const [checkResult, setCheckResult] = useState<CheckResult | null>(null);
+  const [checkingPreset, setCheckingPreset] = useState<string | null>(null);
+  const [batchRunning, setBatchRunning] = useState(false);
+  const [batchResults, setBatchResults] = useState<BatchResult[]>([]);
 
   const projectNames = useMemo(() => {
     const map = new Map<string, string>();
     session.projects.forEach((project) => map.set(project.id, project.name));
     return map;
   }, [session.projects]);
+
+  const allTags = useMemo(() => {
+    const tags = new Set<string>();
+    cases.forEach((item) => {
+      (item.tags ?? '')
+        .split(/[,，;；]/)
+        .map((tag) => tag.trim())
+        .filter(Boolean)
+        .forEach((tag) => tags.add(tag));
+    });
+    return [...tags].sort((a, b) => a.localeCompare(b, 'zh-CN'));
+  }, [cases]);
 
   const load = () => {
     setLoading(true);
@@ -227,9 +304,24 @@ export default function TestCases({ session }: Props) {
     form.resetFields();
     form.setFieldsValue({
       projectId: defaultProjectId(),
+      tags: '',
       steps: STEP_TEMPLATE,
     });
   };
+
+  useEffect(() => {
+    if (!draft) return;
+    if (draft.projectId) setProjectFilter(draft.projectId);
+    openCreate();
+    form.setFieldsValue({
+      projectId: draft.projectId || defaultProjectId(),
+      name: draft.name,
+      url: draft.url,
+      steps: STEP_TEMPLATE,
+    });
+    onDraftConsumed?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft]);
 
   const openEdit = async (record: TestCaseSummary) => {
     refine.reset();
@@ -242,6 +334,7 @@ export default function TestCases({ session }: Props) {
       username: record.username,
       password: '',
       description: '',
+      tags: record.tags ?? '',
       steps: '',
     });
     try {
@@ -255,6 +348,7 @@ export default function TestCases({ session }: Props) {
         username: detail.username,
         password: '',
         description: detail.description,
+        tags: detail.tags ?? '',
         steps: detail.steps,
       });
     } catch (err) {
@@ -276,6 +370,7 @@ export default function TestCases({ session }: Props) {
       username?: string;
       password?: string;
       description?: string;
+      tags?: string;
       steps?: string;
     };
     try {
@@ -292,6 +387,7 @@ export default function TestCases({ session }: Props) {
         username: values.username ?? '',
         password: values.password?.trim() ? values.password : null,
         description: values.description ?? '',
+        tags: values.tags ?? '',
         steps: values.steps ?? '',
       };
       const result = editor.case
@@ -352,7 +448,7 @@ export default function TestCases({ session }: Props) {
   };
 
   const execute = async (record: TestCaseSummary) => {
-    if (runningCaseId) {
+    if (runningCaseId || batchRunning) {
       message.warning('已有测试用例正在执行，请等待完成');
       return;
     }
@@ -390,6 +486,147 @@ export default function TestCases({ session }: Props) {
     }
   };
 
+  const runQuery = (value: TestRun | null) => {
+    if (!value) return '';
+    const failed = value.steps.find((step) => step.status === 'failed');
+    return [
+      failed?.error,
+      value.error,
+      value.page.url,
+      value.httpStatus ? `HTTP ${value.httpStatus}` : '',
+      failed?.raw,
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .slice(0, 400);
+  };
+
+  const copyDoctorPrompt = async () => {
+    if (!run) return;
+    const caseName = cases.find((item) => item.id === run.caseId)?.name ?? run.caseId;
+    const failed = run.steps.find((step) => step.status === 'failed');
+    const network = run.events
+      .filter((event) => event.kind === 'http' || event.kind === 'requestfailed')
+      .slice(0, 8)
+      .map((event) => `- ${event.text}`)
+      .join('\n');
+    const text = [
+      '请用 api-doctor 排查这次 AgentBoard 测试执行失败：',
+      '',
+      `执行记录：run:${run.id}`,
+      `用例：${caseName}`,
+      `页面：${run.page.url || run.pageUrl || '未知'}`,
+      `状态：${run.status}`,
+      run.error ? `错误：${run.error}` : '',
+      failed ? `失败步骤：${failed.raw}\n步骤错误：${failed.error || '无'}` : '',
+      network ? `网络事件：\n${network}` : '',
+      '请先查知识库相似失败和接口索引，再读页面源码给出根因与最小修复；结论引用 run 或页面文件。',
+    ]
+      .filter(Boolean)
+      .join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      message.success('已复制 api-doctor 提示，可直接粘贴到 OpenCode');
+    } catch {
+      message.error('复制失败，请手动选择执行记录中的错误信息');
+    }
+  };
+
+  const openRunImpact = async () => {
+    if (!run) return;
+    setImpactOpen(true);
+    setImpactLoading(true);
+    setImpact(null);
+    try {
+      setImpact(
+        await api<ImpactResult>(`/impact/run?runId=${encodeURIComponent(run.id)}`),
+      );
+    } catch (err) {
+      message.error((err as Error).message);
+    } finally {
+      setImpactLoading(false);
+    }
+  };
+
+  const openRunChecks = async () => {
+    if (!run) return;
+    setChecksOpen(true);
+    setChecksLoading(true);
+    setChecksInfo(null);
+    setCheckResult(null);
+    try {
+      setChecksInfo(
+        await api<ChecksInfo>(`/checks?projectId=${encodeURIComponent(run.projectId)}`),
+      );
+    } catch (err) {
+      message.error((err as Error).message);
+    } finally {
+      setChecksLoading(false);
+    }
+  };
+
+  const runPreset = async (preset: string) => {
+    if (!run) return;
+    setCheckingPreset(preset);
+    setCheckResult(null);
+    try {
+      setCheckResult(
+        await postJson<CheckResult>('/checks/run', {
+          preset,
+          projectId: run.projectId,
+          timeoutSeconds: 180,
+        }),
+      );
+    } catch (err) {
+      message.error((err as Error).message);
+    } finally {
+      setCheckingPreset(null);
+    }
+  };
+
+  const runBatch = async (targets: TestCaseSummary[] = visibleCases) => {
+    if (runningCaseId || batchRunning) {
+      message.warning('已有测试用例正在执行，请等待完成');
+      return;
+    }
+    if (targets.length === 0) {
+      message.warning('当前列表没有可执行的用例');
+      return;
+    }
+    setBatchRunning(true);
+    setBatchResults([]);
+    const results: BatchResult[] = [];
+    try {
+      for (const item of targets) {
+        try {
+          let current = await postJson<TestRun>(`/test-cases/${item.id}/run`, {});
+          while (current.status === 'running') {
+            await new Promise((resolve) => setTimeout(resolve, 1000));
+            current = await api<TestRun>(`/test-cases/runs/${current.id}`);
+          }
+          results.push({
+            caseId: item.id,
+            name: item.name,
+            status: current.status,
+            runId: current.id,
+          });
+        } catch (err) {
+          results.push({ caseId: item.id, name: item.name, status: 'error', runId: '' });
+          message.error(`${item.name}：${(err as Error).message}`);
+        }
+        setBatchResults([...results]);
+      }
+      const failed = results.filter((item) => item.status !== 'passed').length;
+      if (failed) {
+        message.warning(`批量执行完成：${results.length} 条，${failed} 条未通过`);
+      } else {
+        message.success(`批量执行完成：${results.length} 条全部通过`);
+      }
+    } finally {
+      setBatchRunning(false);
+    }
+  };
+
   const columns: ColumnsType<TestCaseSummary> = [
     {
       title: '用例',
@@ -409,6 +646,27 @@ export default function TestCases({ session }: Props) {
           {projectNames.get(value) ?? value}
         </Tag>
       ),
+    },
+    {
+      title: '标签',
+      dataIndex: 'tags',
+      width: 160,
+      render: (value?: string) => {
+        const tags = (value ?? '')
+          .split(/[,，;；]/)
+          .map((tag) => tag.trim())
+          .filter(Boolean);
+        if (tags.length === 0) return <span className="text-[11px] text-muted">—</span>;
+        return (
+          <div className="flex flex-wrap gap-1">
+            {tags.map((tag) => (
+              <Tag key={tag} variant="filled" className="!m-0 !text-[10px]">
+                {tag}
+              </Tag>
+            ))}
+          </div>
+        );
+      },
     },
     {
       title: '本地路径',
@@ -483,11 +741,19 @@ export default function TestCases({ session }: Props) {
 
   const visibleCases = useMemo(() => {
     const text = keyword.trim().toLowerCase();
-    if (!text) return cases;
-    return cases.filter((item) =>
-      `${item.name} ${item.url} ${item.projectId}`.toLowerCase().includes(text),
-    );
-  }, [cases, keyword]);
+    return cases.filter((item) => {
+      if (tagFilter !== 'all') {
+        const tags = (item.tags ?? '')
+          .split(/[,，;；]/)
+          .map((tag) => tag.trim());
+        if (!tags.includes(tagFilter)) return false;
+      }
+      if (!text) return true;
+      return `${item.name} ${item.url} ${item.projectId} ${item.tags ?? ''}`
+        .toLowerCase()
+        .includes(text);
+    });
+  }, [cases, keyword, tagFilter]);
 
   return (
     <div>
@@ -499,6 +765,14 @@ export default function TestCases({ session }: Props) {
           <>
             <Button icon={<ReloadOutlined />} onClick={load}>
               刷新
+            </Button>
+            <Button
+              icon={<ExperimentOutlined />}
+              loading={batchRunning}
+              disabled={visibleCases.length === 0 || runningCaseId !== null}
+              onClick={() => runBatch()}
+            >
+              批量执行
             </Button>
             <Button
               type="primary"
@@ -522,6 +796,51 @@ export default function TestCases({ session }: Props) {
         />
       )}
 
+      {(batchRunning || batchResults.length > 0) && (
+        <div className="ab-card mb-4 rounded-xl px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-[13px] font-semibold">
+              批量执行 {batchRunning ? '进行中…' : `完成 · ${batchResults.length} 条`}
+            </div>
+            {!batchRunning && batchResults.some((item) => item.status !== 'passed') && (
+              <Button
+                size="small"
+                icon={<ReloadOutlined />}
+                onClick={() => {
+                  const failed = visibleCases.filter((item) =>
+                    batchResults.some(
+                      (result) => result.caseId === item.id && result.status !== 'passed',
+                    ),
+                  );
+                  void runBatch(failed);
+                }}
+              >
+                重跑失败
+              </Button>
+            )}
+          </div>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {batchResults.map((item) => (
+              <Tag
+                key={`${item.caseId}:${item.runId}`}
+                variant="filled"
+                color={
+                  item.status === 'passed'
+                    ? 'green'
+                    : item.status === 'running'
+                      ? 'processing'
+                      : 'red'
+                }
+                className="!m-0"
+              >
+                {item.name} · {RUN_STATUS_LABEL[item.status] ?? item.status}
+              </Tag>
+            ))}
+            {batchRunning && <Tag color="processing">等待下一条…</Tag>}
+          </div>
+        </div>
+      )}
+
       <div className="ab-card mb-4 flex flex-wrap items-center gap-3 rounded-xl px-4 py-3">
         <Select
           value={projectFilter}
@@ -533,6 +852,15 @@ export default function TestCases({ session }: Props) {
               value: project.id,
               label: project.name,
             })),
+          ]}
+        />
+        <Select
+          value={tagFilter}
+          onChange={setTagFilter}
+          className="min-w-[150px]"
+          options={[
+            { value: 'all', label: '全部标签' },
+            ...allTags.map((tag) => ({ value: tag, label: tag })),
           ]}
         />
         <Input.Search
@@ -625,6 +953,14 @@ export default function TestCases({ session }: Props) {
             extra="打开页面后会先尝试自动登录，再执行下面的步骤。"
           >
             <Input placeholder="http://localhost:3010/orders" maxLength={2000} />
+          </Form.Item>
+
+          <Form.Item
+            label="标签 / 套件"
+            name="tags"
+            extra="用逗号分隔，例如 smoke, 订单；批量执行时可按标签筛选。"
+          >
+            <Input placeholder="smoke, 订单" maxLength={200} />
           </Form.Item>
 
           <div className="grid gap-3 sm:grid-cols-2">
@@ -746,6 +1082,62 @@ export default function TestCases({ session }: Props) {
               {run.login.message && <span>登录：{run.login.message}</span>}
             </div>
 
+            {run.status !== 'running' && (
+              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-[#f8f5ec] px-3 py-2.5">
+                <span className="mono-label mr-1 text-[8px] text-muted">Next</span>
+                <Button
+                  size="small"
+                  icon={<PlayCircleOutlined />}
+                  onClick={() => {
+                    const record = cases.find((item) => item.id === run.caseId);
+                    if (record) void execute(record);
+                    else message.warning('关联用例已删除，无法重跑');
+                  }}
+                >
+                  重跑
+                </Button>
+                <Button
+                  size="small"
+                  icon={<BookOutlined />}
+                  onClick={() => {
+                    if (onOpenKnowledge) onOpenKnowledge(runQuery(run), 'search');
+                    else message.warning('当前页面无法跳转知识库');
+                  }}
+                >
+                  查知识库
+                </Button>
+                <Button
+                  size="small"
+                  icon={<WarningOutlined />}
+                  onClick={() => {
+                    if (onOpenKnowledge) onOpenKnowledge(runQuery(run), 'errors');
+                    else message.warning('当前页面无法跳转知识库');
+                  }}
+                >
+                  处理错误签名
+                </Button>
+                <Button size="small" icon={<CopyOutlined />} onClick={copyDoctorPrompt}>
+                  复制 api-doctor 提示
+                </Button>
+                <Button
+                  size="small"
+                  icon={<ApartmentOutlined />}
+                  loading={impactLoading}
+                  onClick={openRunImpact}
+                >
+                  影响面
+                </Button>
+                <Button
+                  size="small"
+                  icon={<ToolOutlined />}
+                  loading={checksLoading}
+                  onClick={openRunChecks}
+                >
+                  跑检查
+                </Button>
+              </div>
+            )}
+
             {run.status === 'running' && (
               <div className="flex items-center gap-2 rounded-lg border border-line bg-white/60 px-3 py-2.5 text-[12px] text-muted">
                 <Spin size="small" />
@@ -854,6 +1246,180 @@ export default function TestCases({ session }: Props) {
           </div>
         )}
       </Drawer>
+
+      <Drawer
+        title="影响面"
+        open={impactOpen}
+        onClose={() => setImpactOpen(false)}
+        width={720}
+        zIndex={1200}
+      >
+        {impactLoading ? (
+          <div className="flex items-center gap-3 py-10 text-muted">
+            <Spin size="small" />
+            <span className="text-[12px]">正在分析接口、页面和相似失败…</span>
+          </div>
+        ) : impact ? (
+          <div className="space-y-4">
+            <section>
+              <div className="mb-2 text-[12px] font-medium">
+                接口 · {impact.endpoints?.length ?? 0}
+              </div>
+              {(impact.endpoints?.length ?? 0) === 0 ? (
+                <div className="rounded-lg border border-line bg-white/60 px-3 py-3 text-[11px] text-muted">
+                  没有匹配到接口索引；可以先到知识库 → 接口索引重新扫描。
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {impact.endpoints?.map((endpoint, index) => (
+                    <div
+                      key={`${endpoint.method}:${endpoint.path}:${index}`}
+                      className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-white/60 px-3 py-2"
+                    >
+                      <Tag variant="filled" color="blue" className="!m-0 !text-[10px]">
+                        {endpoint.method || 'ANY'}
+                      </Tag>
+                      <span className="ab-code min-w-0 flex-1 break-all text-[11px]">
+                        {endpoint.path || endpoint.operationId || '—'}
+                      </span>
+                      {endpoint.summary && (
+                        <span className="text-[10px] text-muted">{endpoint.summary}</span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+            <section>
+              <div className="mb-2 text-[12px] font-medium">
+                调用页面 · {impact.pages?.length ?? 0}
+              </div>
+              {(impact.pages?.length ?? 0) === 0 ? (
+                <div className="rounded-lg border border-line bg-white/60 px-3 py-3 text-[11px] text-muted">
+                  没有匹配到页面或路由。
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {impact.pages?.map((page, index) => (
+                    <div
+                      key={`${page.pageFile}:${page.routePath}:${index}`}
+                      className="rounded-lg border border-line bg-white/60 px-3 py-2"
+                    >
+                      <div className="ab-code break-all text-[11px]">
+                        {page.pageFile || '—'}
+                      </div>
+                      <div className="mt-0.5 text-[10px] text-muted">
+                        路由：{page.routePath || '全局组件'} {page.app ? `· ${page.app}` : ''}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+            <section>
+              <div className="mb-2 text-[12px] font-medium">
+                相似失败 · {impact.similar?.length ?? 0}
+              </div>
+              {(impact.similar?.length ?? 0) === 0 ? (
+                <div className="rounded-lg border border-line bg-white/60 px-3 py-3 text-[11px] text-muted">
+                  知识库中没有相似失败。
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {impact.similar?.map((item, index) => (
+                    <div
+                      key={`${item.runId}:${index}`}
+                      className="ab-code rounded-lg border border-line bg-white/60 px-3 py-2 text-[11px]"
+                    >
+                      {item.runId || '—'}
+                      {typeof item.score === 'number' ? ` · ${item.score}` : ''}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
+        ) : (
+          <Empty
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description={<span className="text-[12px] text-muted">没有分析结果</span>}
+          />
+        )}
+      </Drawer>
+
+      <Modal
+        title="项目检查"
+        open={checksOpen}
+        onCancel={() => setChecksOpen(false)}
+        footer={null}
+        width={780}
+        zIndex={1300}
+      >
+        {checksLoading ? (
+          <div className="flex items-center gap-3 py-10 text-muted">
+            <Spin size="small" />
+            <span className="text-[12px]">正在读取 package.json 脚本…</span>
+          </div>
+        ) : !checksInfo ? (
+          <Empty
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description={<span className="text-[12px] text-muted">没有检查信息</span>}
+          />
+        ) : !checksInfo.hasPackageJson ? (
+          <Alert
+            type="warning"
+            showIcon
+            message="项目没有 package.json"
+            description="ab-checks 只执行 package.json 中已有的脚本。"
+          />
+        ) : (
+          <div className="space-y-3">
+            <div className="text-[12px] text-muted">
+              包管理器：<span className="ab-code">{checksInfo.manager}</span>
+              {checksInfo.managerAvailable === false ? '（未检测到命令）' : ''}
+            </div>
+            {checksInfo.presets.length === 0 ? (
+              <Alert
+                type="info"
+                showIcon
+                message="没有可用的检查脚本"
+                description={`未找到 lint / typecheck / type-check / build / test，当前脚本：${Object.keys(
+                  checksInfo.scripts,
+                ).join(', ') || '无'}`}
+              />
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {checksInfo.presets.map((preset) => (
+                  <Button
+                    key={preset}
+                    size="small"
+                    loading={checkingPreset === preset}
+                    disabled={checkingPreset !== null && checkingPreset !== preset}
+                    onClick={() => runPreset(preset)}
+                  >
+                    运行 {preset}
+                  </Button>
+                ))}
+              </div>
+            )}
+            {checkResult && (
+              <>
+                <Alert
+                  type={checkResult.ok ? 'success' : 'error'}
+                  showIcon
+                  message={`${checkResult.preset} · ${checkResult.ok ? '通过' : '失败'}`}
+                  description={`${checkResult.command} · ${formatDuration(
+                    checkResult.durationMs,
+                  )} · exit ${checkResult.exitCode ?? '—'}`}
+                />
+                <pre className="max-h-[360px] overflow-auto rounded-lg border border-line bg-[#f8f5ec] p-3 text-[11px] leading-5">
+                  {[checkResult.stdout, checkResult.stderr].filter(Boolean).join('\n') || '没有输出'}
+                </pre>
+              </>
+            )}
+          </div>
+        )}
+      </Modal>
 
       <Modal
         open={refinePreview.open}

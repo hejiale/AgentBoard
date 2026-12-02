@@ -27,6 +27,7 @@ def _payload(settings: Settings, **overrides):
         "steps": "wait 800\nclick text=订单管理\nassert no-api-error",
         "username": "admin",
         "password": "secret",
+        "tags": "smoke, 订单",
     }
     payload.update(overrides)
     return payload
@@ -41,6 +42,7 @@ def test_test_case_crud_hides_password(tmp_path: Path):
     assert case["name"] == "订单列表检查"
     assert case["hasPassword"] is True
     assert case["stepCount"] == 3
+    assert case["tags"] == "smoke, 订单"
     assert "password" not in case
     assert "password_secret" not in case
 

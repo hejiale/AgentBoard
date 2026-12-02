@@ -2,7 +2,7 @@
 
 > 本文只讲“日常怎么用”。功能清单、实现细节、API 和目录结构见 [README.md](./README.md)。
 
-**适用版本**：v0.1（2026-12-01）  
+**适用版本**：v0.1（2026-12-02，含 P0/P1 流程优化）  
 **默认数据目录**：`D:\AgentBoardData`，可用 `AGENTBOARD_HOME` 覆盖。
 
 ---
@@ -176,23 +176,30 @@ dist-client\AgentBoard\AgentBoard.exe
 - 第一个加入的项目会自动成为当前项目；
 - 项目级 Agent / Skill 的主副本会放在 `D:\AgentBoardData\projects\<projectId>\`。
 
-### 1.5 首次同步项目内配置
+### 1.5 首次导入项目内配置
 
-如果项目里已经有 `.opencode/agents`、`skills`、`.opencode/skills`、`.opencode/commands`、`commands`，建议先同步一次。
+如果项目里已经有 `.opencode/agents`、`skills`、`.opencode/skills`、`.opencode/commands`、`commands`，建议先导入一次。
 
 1. 左侧进入 **同步**。
-2. 点击 **同步所有项目**。
-3. 确认后等待完成。
+2. 选择要导入的项目。
+3. 点击 **扫描差异**，查看新增 / 修改 / 仅 AgentBoard 有的条目。
+4. 按需勾选「覆盖同名条目」和「删除项目已移除的条目」。
+5. 点击 **执行导入**。
 
-同步会：
+导入会：
 
-- 扫描每个项目目录里的 Agent / Skill / Command；
+- 只处理当前选中的项目；
 - 先备份到 `D:\AgentBoardData\migrations\<timestamp>\`；
-- 再复制到 AgentBoard 的对应项目备份；
+- 再复制到 AgentBoard 的对应项目副本；
 - **保留项目目录里的原文件**；
-- 当前项目同步后自动执行 `opencode reload`。
+- 当前项目有变化时自动执行 `opencode reload`。
 
-注意：同步是“从项目目录复制到 AgentBoard”，不是双向同步。之后项目级的**主副本**在 AgentBoard，修改请在 AgentBoard 里做。
+注意：
+
+- 导入是“项目目录 → AgentBoard”的单向操作，不是双向同步；
+- AgentBoard 副本是主副本，启动时不会再自动用项目文件覆盖它；
+- 只有 AgentBoard 还没有任何项目副本时，首次读取才会自动做一次初始导入；
+- 导入后要继续修改，请在 AgentBoard 里改，不要依赖项目目录里的旧文件。
 
 ### 1.6 确认 Agent / Skill 可见
 
@@ -210,10 +217,14 @@ opencode mcp list
 
 如果要用 OpenCode 里的 `ab-kb` / `ab-test` / `ab-impact` / `ab-checks` / `ab-browser`，需要把 MCP 服务加进 `~/.config/opencode/opencode.jsonc`。
 
+最简单的方式：**环境体检 → OpenCode 集成 → 安装缺失 MCP**。安装前会备份 `opencode.jsonc` / `opencode.json`，已存在的服务会跳过。
+
+也可以手动执行：
+
 ```powershell
 opencode mcp add ab-kb --global `
   --env AGENTBOARD_HOME=D:\AgentBoardData `
-  -- "D:\AgentBoard\scripts\agentboard-mcp.cmd" kb
+  -- "D:\AgentBoard\scripts\agentboard-mcp.cmd"
 
 opencode mcp list   # 应看到 ✓ ab-kb connected
 ```
@@ -265,7 +276,7 @@ D:\AgentBoard\integrations\opencode-api-doctor\
 
 ### 2.2 第 2 步：选对当前项目
 
-进入 **项目**，确认带 **当前** 标签的是今天要工作的项目。不是的话点切换按钮。
+顶栏右侧有常驻的 **当前项目** 选择器，也可以进入 **项目** 页确认带 **当前** 标签的项目。切换时会提示会重新加载页面。
 
 切换项目会发生：
 
@@ -284,14 +295,14 @@ D:\AgentBoard\integrations\opencode-api-doctor\
 
 ### 2.3 第 3 步：按需同步
 
-以下情况需要回 **同步** 页再同步一次：
+以下情况需要回 **同步** 页导入一次：
 
 - 项目里新增或修改了 `.opencode/agents` / `skills` / `commands`；
 - 从别的机器或同事那里拿到了新的项目内配置；
 - 刚从旧的单项目模式迁移过来；
 - 项目目录里的配置和 AgentBoard 里的项目副本明显不一致。
 
-同步只做“复制 + 备份”，不会删除项目文件。同步完成后当前项目会自动 reload。
+先 **扫描差异** 再 **执行导入**；默认只新增和覆盖，删除 AgentBoard 独有条目需要单独勾选。导入会先备份，不会删除项目目录里的原文件。
 
 ### 2.4 第 4 步：管理 Agent
 
@@ -417,7 +428,7 @@ pnpm dev
 
 ### 2.8 第 8 步：Browser Lab 探索式巡检
 
-入口：**概览 → 三步开始 → 用 Edge 自测**，或地址栏 `#/browser`。侧边栏没有单独的“调试台”项。
+入口：侧边栏 **验证 → 调试台**，也可以从 **概览 → 三步开始 → 用 Edge 自测** 进入，或访问 `#/browser`。
 
 适合场景：
 
@@ -482,6 +493,7 @@ pnpm dev
    - **用例名称**；
    - **本地路径 / 页面 URL**；
    - **登录账号 / 密码**（可选；密码用 Windows DPAPI 加密保存）；
+   - **标签 / 套件**（可选，逗号分隔）；
    - **执行描述**：自然语言描述要验证什么；
    - **执行流程**：步骤 DSL。
 
@@ -526,6 +538,24 @@ screenshot
 2. 会打开 Edge、自动登录、按步骤执行。
 3. 同一时间只允许一个用例在跑。
 4. 执行记录抽屉会自动刷新，可以随时 **停止执行**。
+
+#### 批量执行与重跑失败
+
+1. 先用项目 / 标签筛选列表。
+2. 点击 **批量执行**，按列表顺序逐条执行。
+3. 结果会显示为通过 / 失败标签；有失败时点 **重跑失败** 只重跑未通过项。
+4. 批量执行期间不能同时手动执行其他用例。
+
+#### 执行记录里的下一步
+
+失败或通过后，执行记录顶部会显示 **Next** 操作条：
+
+- **重跑**：重新执行当前用例；
+- **查知识库**：用失败信息、页面 URL、接口路径打开知识库检索；
+- **处理错误签名**：打开错误签名 Tab 并带入当前关键词；
+- **复制 api-doctor 提示**：生成包含 runId、失败步骤和网络事件的文本，粘贴到 OpenCode；
+- **影响面**：调用 `ab-impact` 的等价分析，查看相关接口、页面和相似失败；
+- **跑检查**：读取项目 `package.json` 脚本，运行 lint / typecheck / build / test。
 
 #### 执行记录里看什么
 
@@ -787,12 +817,12 @@ Skills → 从远程导入
 |---|---|---|---|
 | 概览 | 侧边栏 | 看 OpenCode / 项目 / Agent / Skill / 备份 / Doctor 摘要 | 无 |
 | 项目 | 侧边栏 | 添加、编辑、移除、切换当前项目 | `projects/<id>/`、`project-overlay.json` |
-| 同步 | 侧边栏 | 扫描项目内 Agent / Skill / Command 到 AgentBoard | `migrations/<timestamp>/` |
+| 同步 | 侧边栏 | 扫描差异后，把项目内 Agent / Skill / Command 单向导入 AgentBoard | `migrations/<timestamp>/` |
 | Agents | 侧边栏 | 新建 / 编辑 / 删除 Agent，关联 Skill，校验，保存 | `~/.config/opencode/agents/*.md` 或项目副本 |
 | Skills | 侧边栏 | 新建 / AI 生成 / 远程导入 / 编辑 / 删除 Skill | `~/.config/opencode/skills/*/SKILL.md` 或项目副本 |
 | Prompts | 侧边栏 | 片段与 OpenCode 命令、变量、版本历史 | `~/.config/opencode/commands/*.md` 或项目副本 |
-| 调试台 | 概览 → 用 Edge 自测，或 `#/browser` | 自动登录、同源巡检、接口报错截图 | `logs/browser-lab/<scanId>/`、项目 `.agentboard/browser-lab/` |
-| 测试用例 | 侧边栏 | 新建用例、AI 细化、立即执行、看执行记录 | SQLite + `tests/<runId>/` |
+| 调试台 | 侧边栏「验证」或概览 → 用 Edge 自测 | 自动登录、同源巡检、接口报错截图、保存为测试用例 | `logs/browser-lab/<scanId>/`、项目 `.agentboard/browser-lab/` |
+| 测试用例 | 侧边栏「验证」 | 新建用例、标签筛选、AI 细化、立即执行 / 批量执行、看执行记录 | SQLite + `tests/<runId>/` |
 | 知识库 | 侧边栏 | 同步 / 重建索引、检索、错误签名、接口索引、排查记录 | `agentboard.db` |
 | 历史 | 侧边栏 | 查看写入快照、一键回滚 | `backups/` |
 | 环境体检 | 侧边栏 | 检查 OpenCode、配置目录、项目、Node / pnpm、Playwright、Edge | 检查结果 |
@@ -895,6 +925,7 @@ backend\.venv\Scripts\python.exe -m pytest -q
 ### 6.3 MCP 配置要点
 
 - 统一前缀 `ab-*`；
+- 可在 **环境体检 → OpenCode 集成 → 安装缺失 MCP** 一键安装，安装前会备份全局配置；
 - 全部通过 stdio 启动，包装器在 `scripts\agentboard-*-mcp.cmd`；
 - 环境变量 `AGENTBOARD_HOME` 指向数据目录；
 - `ab-checks` 只接受 `package.json` 中已有的脚本名，不接受任意 shell 命令；

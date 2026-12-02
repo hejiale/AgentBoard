@@ -97,6 +97,7 @@ export default function AgentDrawer({
     kind: 'agent',
     onDone: (job) => {
       form.setFieldsValue({ body: job.markdown ?? '' });
+      (job.warnings ?? []).forEach((warning) => message.warning(warning));
       message.success('AI 已生成 System Prompt，请检查后保存');
     },
     onError: (content) => message.error(content),

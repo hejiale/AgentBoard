@@ -2,7 +2,18 @@
 
 > 面向 OpenCode 的本地「配置与内容工作台」：管理多项目 Agent / Skill、执行浏览器自测与测试用例，并把执行记录、接口和排查经验沉淀成本地知识库。
 
-**当前状态：v0.1 可运行版本（2026-12-01）。**
+**当前状态：v0.1 可运行版本（2026-12-02，含 P0/P1 流程优化）。**
+
+本次流程优化：
+
+- 启动时不再用项目目录静默覆盖 AgentBoard 主副本；
+- 「同步」改为单项目、先扫描差异、可选覆盖 / 删除的导入流程；
+- 顶栏常驻当前项目选择器；
+- 「调试台」进入侧边栏，并支持从巡检页面创建测试用例；
+- 执行记录增加重跑、查知识库、处理错误签名、复制 api-doctor 提示、影响面、跑检查；
+- 测试用例支持标签 / 套件、批量执行、重跑失败；
+- 环境体检增加 MCP / 插件状态与缺失 MCP 安装；
+- 插件与脚本去掉部分硬编码路径，支持非 `D:\AgentBoard` 安装。
 
 已实现：
 
@@ -17,7 +28,7 @@
 - MCP：`ab-kb`、`ab-test`、`ab-impact`、`ab-checks`、`ab-browser`；
 - 全局 `api-doctor` Agent、自动触发插件。
 
-暂未实现：向量检索、Pack 导入导出、模型配置、Dev Cockpit、影响图、完整 MCP 管理界面、市场搜索与版本更新。见 [后续规划](#13-后续规划)。
+暂未实现：向量检索、Pack 导入导出、模型配置、Dev Cockpit、影响图、完整 MCP 管理界面（当前提供状态检查与缺失 MCP 安装）、市场搜索与版本更新。见 [后续规划](#13-后续规划)。
 
 **日常使用**：从启动、选项目、配置 Agent / Skill、浏览器自测、测试用例、知识库到 OpenCode 排障的完整流程，见 [USAGE.md](./USAGE.md)。
 
@@ -106,12 +117,13 @@ D:\AgentBoardData\projects\<projectId>\commands\
 语义：
 
 - 项目级 Agent / Skill / Command 的**主副本**在 AgentBoard，不写入项目目录；
+- 启动时不会再用项目目录文件覆盖已有主副本；只有 AgentBoard 还没有任何副本时做一次初始导入；
 - 当前项目激活时，把该项目副本复制到 `~/.config/opencode`；
 - 切换项目时移除上一个项目的副本；被覆盖的同名全局文件会备份，切走时恢复；
-- 项目目录只用于标识、`opencode` cwd 和同步来源，删除项目目录不会丢失 AgentBoard 备份；
+- 项目目录只用于标识、`opencode` cwd 和导入来源，删除项目目录不会丢失 AgentBoard 备份；
 - 切换项目后自动执行 `opencode reload`。
 
-「同步」页会扫描项目内：
+「同步」页按项目导入，先扫描差异再执行：
 
 ```text
 <project>/.opencode/agents/**/*.md
@@ -121,7 +133,7 @@ D:\AgentBoardData\projects\<projectId>\commands\
 <project>/commands/**/*.md
 ```
 
-备份后复制到 AgentBoard 项目副本。项目内原文件保留。
+导入前先展示差异：新增 / 修改 / 仅 AgentBoard 有 / 相同。默认只新增和覆盖，删除仅 AgentBoard 有的条目需要单独勾选；所有覆盖和删除都会先备份到 `migrations/`。项目内原文件保留。
 
 ---
 
@@ -194,9 +206,11 @@ POST   /api/prompts/{id}/apply
 
 按项目维护用例：
 
-- 名称、页面 URL、账号密码、描述、步骤 DSL；
+- 名称、页面 URL、账号密码、描述、标签 / 套件、步骤 DSL；
 - 支持 AI 细化执行流程；
 - 「立即执行」会打开 Edge、自动登录、按步骤执行；
+- 支持按标签筛选、批量执行当前列表、重跑失败项；
+- 执行记录顶部提供重跑、查知识库、处理错误签名、复制 api-doctor 提示、影响面、跑检查；
 - 执行后写入 SQLite：
   - `test_runs`：状态、耗时、错误、页面、登录；
   - `test_run_steps`：每步动作、状态、耗时、错误；
@@ -274,6 +288,18 @@ GET  /api/kb/errors               ?projectId&status&kind&q&limit
 PUT  /api/kb/errors/{id}          { status?, rootCause?, fix?, verifiedRunId? }
 GET  /api/kb/annotations          ?runId
 POST /api/kb/annotations          { runId, kind, content, author? }
+
+POST /api/projects/sync/preview   { projectId? }
+POST /api/projects/sync           { projectId?, overwrite?, prune? }
+GET  /api/impact/run              ?runId
+GET  /api/impact/api              ?query&projectId&method&limit
+GET  /api/impact/page             ?pageFile&projectId&limit
+GET  /api/impact/search           ?query&projectId&limit
+GET  /api/impact/test             ?caseId
+GET  /api/checks                  ?projectId
+POST /api/checks/run              { preset, projectId?, timeoutSeconds? }
+GET  /api/integrations
+POST /api/integrations/mcp/install { names?: string[] }
 ```
 
 ### 6.5 接口索引
@@ -383,7 +409,7 @@ D:\AgentBoardData\logs\opencode-api-doctor.log
 
 禁用：从 `~/.config/opencode/opencode.jsonc` 的 `plugins` 中移除该目录。
 
-插件代码更新后，重启 OpenCode 服务或新开一个 OpenCode 会话再验证；`opencode reload` 主要重载配置和 Agent 文件。
+插件默认按自身文件位置定位 AgentBoard 仓库；如果 OpenCode 把插件复制到缓存目录，可设置环境变量 `AGENTBOARD_ROOT` 指向源码目录。插件代码更新后，重启 OpenCode 服务或新开一个 OpenCode 会话再验证；`opencode reload` 主要重载配置和 Agent 文件。
 
 ### 7.3 CLI
 
@@ -421,10 +447,14 @@ backend\.venv\Scripts\python.exe -m agentboard save-note `
 
 ### 7.5 KB MCP（ab-kb）
 
+最简单的安装方式：**环境体检 → OpenCode 集成 → 安装缺失 MCP**。安装前会备份 `opencode.jsonc` / `opencode.json`，已存在的服务会跳过。
+
+手动安装：
+
 ```powershell
 opencode mcp add ab-kb --global `
   --env AGENTBOARD_HOME=D:\AgentBoardData `
-  -- "D:\AgentBoard\scripts\agentboard-mcp.cmd" kb
+  -- "D:\AgentBoard\scripts\agentboard-mcp.cmd"
 opencode mcp list   # ✓ ab-kb connected
 ```
 
@@ -535,9 +565,10 @@ AgentBoard/
 │  │  ├─ mcp_impact.py          # ab-impact MCP
 │  │  ├─ mcp_checks.py          # ab-checks MCP
 │  │  ├─ mcp_browser.py         # ab-browser MCP
-│  │  ├─ api/                   # system / projects / agents / prompts / history / browser / tests / kb / api-index / ocr
+│  │  ├─ api/                   # system / projects / agents / prompts / history / browser / tests / kb / api-index / ocr / impact / checks / integrations
 │  │  ├─ services/
 │  │  │  ├─ opencode.py         # 路径发现、项目 Agent / Skill / Command、reload、校验
+│  │  │  ├─ project_sync.py     # 项目配置 diff / 单向导入 / 备份
 │  │  │  ├─ skills.py
 │  │  │  ├─ prompts.py          # Prompt 片段 / 命令 / 版本
 │  │  │  ├─ impact.py           # 影响面分析
@@ -552,7 +583,7 @@ AgentBoard/
 │  │  │  ├─ ocr.py / ocr_worker.py
 │  │  │  └─ frontmatter.py
 │  │  └─ assets/agentboard.ico
-│  ├─ tests/                    # pytest（76 个）
+│  ├─ tests/                    # pytest（80 个）
 │  └─ pyproject.toml
 ├─ frontend/
 │  └─ src/                      # React 19 + Vite 8 + antd 6 + Tailwind 3
@@ -628,7 +659,7 @@ backend\.venv\Scripts\python.exe -m pytest -q
 pnpm --dir frontend build
 ```
 
-当前：**76 passed**，前端 `tsc -b && vite build` 通过。
+当前：**80 passed**，前端 `tsc -b && vite build` 通过。
 
 测试覆盖：
 

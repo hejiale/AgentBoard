@@ -262,6 +262,12 @@ export interface BrowserScanPage {
   screenshot: Screenshot | null;
 }
 
+export interface TestCaseDraft {
+  projectId: string;
+  name: string;
+  url: string;
+}
+
 export interface TestCaseSummary {
   id: string;
   projectId: string;
@@ -270,6 +276,7 @@ export interface TestCaseSummary {
   stepCount: number;
   username: string;
   hasPassword: boolean;
+  tags?: string;
   createdAt: string;
   updatedAt: string;
 }

@@ -16,6 +16,7 @@ import {
 } from 'antd';
 import {
   CloseOutlined,
+  ExperimentOutlined,
   ExportOutlined,
   FolderOpenOutlined,
   LockOutlined,
@@ -30,12 +31,14 @@ import type {
   BrowserScan,
   BrowserScanPage,
   BrowserStatus,
+  TestCaseDraft,
 } from '../types';
 import PageHeader from '../components/PageHeader';
 import { shortPath } from '../utils';
 
 interface Props {
   session: SessionBootstrap;
+  onCreateTestCase?: (draft: TestCaseDraft) => void;
 }
 
 const SIZES = [
@@ -125,7 +128,13 @@ function EventPanel({
   );
 }
 
-function ScanPageDetail({ page }: { page: BrowserScanPage }) {
+function ScanPageDetail({
+  page,
+  onCreateTestCase,
+}: {
+  page: BrowserScanPage;
+  onCreateTestCase?: (page: BrowserScanPage) => void;
+}) {
   const consoleEvents = useMemo(
     () => page.events.filter((event) => event.kind === 'console' || event.kind === 'pageerror'),
     [page.events],
@@ -137,6 +146,17 @@ function ScanPageDetail({ page }: { page: BrowserScanPage }) {
 
   return (
     <div className="space-y-3">
+      {onCreateTestCase && (
+        <div className="flex justify-end">
+          <Button
+            size="small"
+            icon={<ExperimentOutlined />}
+            onClick={() => onCreateTestCase(page)}
+          >
+            保存为测试用例
+          </Button>
+        </div>
+      )}
       {page.error && (
         <Alert
           type="warning"
@@ -197,7 +217,7 @@ function SummaryItem({
   );
 }
 
-export default function BrowserLab({ session }: Props) {
+export default function BrowserLab({ session, onCreateTestCase }: Props) {
   const { message } = AntApp.useApp();
   const [status, setStatus] = useState<BrowserStatus | null>(null);
   const [scan, setScan] = useState<BrowserScan | null>(null);
@@ -727,7 +747,21 @@ export default function BrowserLab({ session }: Props) {
                       ) : null}
                     </div>
                   ),
-                  children: <ScanPageDetail page={page} />,
+                  children: (
+                    <ScanPageDetail
+                      page={page}
+                      onCreateTestCase={
+                        onCreateTestCase
+                          ? (target) =>
+                              onCreateTestCase({
+                                projectId: scan.projectId,
+                                name: target.title?.trim() || target.url,
+                                url: target.url,
+                              })
+                          : undefined
+                      }
+                    />
+                  ),
                 }))}
               />
             )}

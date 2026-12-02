@@ -14,9 +14,10 @@ import {
   SettingOutlined,
   SyncOutlined,
 } from '@ant-design/icons';
-import { Button, Tooltip } from 'antd';
-import type { SessionBootstrap } from '../api';
+import { App as AntApp, Button, Select, Tooltip } from 'antd';
+import { postJson, type SessionBootstrap } from '../api';
 import type { RouteKey } from '../routes';
+import type { ProjectsState, TestCaseDraft } from '../types';
 import Overview from '../pages/Overview';
 import Projects from '../pages/Projects';
 import Sync from '../pages/Sync';
@@ -33,7 +34,7 @@ import SettingsDrawer from './SettingsDrawer';
 const ROUTES: Record<RouteKey, { label: string; hint: string; sub: string }> = {
   overview: { label: '概览', hint: 'STATUS', sub: '本机 OpenCode 与工作台状态' },
   projects: { label: '项目', hint: 'WORKSPACES', sub: '多个项目目录与当前项目' },
-  sync: { label: '同步', hint: 'PROJECT SYNC', sub: '把项目内 Agent / Skill 同步到项目备份' },
+  sync: { label: '同步', hint: 'PROJECT IMPORT', sub: '把项目内 Agent / Skill / Command 单向导入项目副本' },
   agents: { label: 'Agents', hint: 'MARKDOWN', sub: '生成、编辑并校验 Agent 文件' },
   skills: { label: 'Skills', hint: 'SKILL.MD', sub: '全局与项目级 Skill' },
   prompts: { label: 'Prompts', hint: 'SNIPPETS · COMMANDS', sub: '提示词片段、命令与版本' },
@@ -44,17 +45,39 @@ const ROUTES: Record<RouteKey, { label: string; hint: string; sub: string }> = {
   doctor: { label: '环境体检', hint: 'DOCTOR', sub: 'OpenCode 与运行环境检查' },
 };
 
-const NAV: { key: RouteKey; icon: ReactNode }[] = [
-  { key: 'overview', icon: <AppstoreOutlined /> },
-  { key: 'projects', icon: <FolderOpenOutlined /> },
-  { key: 'sync', icon: <SyncOutlined /> },
-  { key: 'agents', icon: <RobotOutlined /> },
-  { key: 'skills', icon: <FileTextOutlined /> },
-  { key: 'prompts', icon: <MessageOutlined /> },
-  { key: 'tests', icon: <ExperimentOutlined /> },
-  { key: 'knowledge', icon: <BookOutlined /> },
-  { key: 'history', icon: <HistoryOutlined /> },
-  { key: 'doctor', icon: <MedicineBoxOutlined /> },
+const NAV_GROUPS: { label: string; items: { key: RouteKey; icon: ReactNode }[] }[] = [
+  {
+    label: '工作台',
+    items: [{ key: 'overview', icon: <AppstoreOutlined /> }],
+  },
+  {
+    label: '配置',
+    items: [
+      { key: 'projects', icon: <FolderOpenOutlined /> },
+      { key: 'sync', icon: <SyncOutlined /> },
+      { key: 'agents', icon: <RobotOutlined /> },
+      { key: 'skills', icon: <FileTextOutlined /> },
+      { key: 'prompts', icon: <MessageOutlined /> },
+    ],
+  },
+  {
+    label: '验证',
+    items: [
+      { key: 'browser', icon: <ExperimentOutlined /> },
+      { key: 'tests', icon: <ExperimentOutlined /> },
+    ],
+  },
+  {
+    label: '知识',
+    items: [{ key: 'knowledge', icon: <BookOutlined /> }],
+  },
+  {
+    label: '系统',
+    items: [
+      { key: 'history', icon: <HistoryOutlined /> },
+      { key: 'doctor', icon: <MedicineBoxOutlined /> },
+    ],
+  },
 ];
 
 function readRoute(): RouteKey {
@@ -70,9 +93,16 @@ interface Props {
 }
 
 export default function Shell({ session, onSessionRefresh }: Props) {
+  const { message, modal } = AntApp.useApp();
   const [route, setRoute] = useState<RouteKey>(readRoute);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [createSignal, setCreateSignal] = useState(0);
+  const [switching, setSwitching] = useState(false);
+  const [testDraft, setTestDraft] = useState<TestCaseDraft | null>(null);
+  const [knowledgeQuery, setKnowledgeQuery] = useState<{
+    query: string;
+    tab?: string;
+  } | null>(null);
 
   useEffect(() => {
     const onHash = () => setRoute(readRoute());
@@ -81,6 +111,8 @@ export default function Shell({ session, onSessionRefresh }: Props) {
   }, []);
 
   const go = (key: RouteKey) => {
+    if (key !== 'tests') setTestDraft(null);
+    if (key !== 'knowledge') setKnowledgeQuery(null);
     if (readRoute() === key) {
       setRoute(key);
     } else {
@@ -93,12 +125,54 @@ export default function Shell({ session, onSessionRefresh }: Props) {
     setCreateSignal((n) => n + 1);
   };
 
+  const openTestCase = (draft: TestCaseDraft) => {
+    setTestDraft(draft);
+    go('tests');
+  };
+
+  const openKnowledge = (query: string, tab?: string) => {
+    setKnowledgeQuery({ query, tab });
+    go('knowledge');
+  };
+
+  const switchProject = (projectId: string) => {
+    if (!projectId || projectId === session.activeProjectId) return;
+    const target = session.projects.find((project) => project.id === projectId);
+    modal.confirm({
+      title: `切换当前项目为 ${target?.name ?? projectId}？`,
+      content:
+        '会执行 opencode reload，并重新加载当前页面。当前页面未保存的编辑会丢失，请先保存。',
+      okText: '切换',
+      cancelText: '取消',
+      onOk: async () => {
+        setSwitching(true);
+        try {
+          const state = await postJson<
+            ProjectsState & { reload?: { ok: boolean; output: string } }
+          >('/projects/active', { projectId });
+          if (state.reload?.ok) {
+            message.success(`当前项目已切换为 ${target?.name ?? projectId}`);
+          } else {
+            message.warning(
+              `当前项目已切换，但 opencode reload 未成功：${state.reload?.output ?? '未知原因'}`,
+            );
+          }
+          onSessionRefresh();
+        } catch (err) {
+          message.error((err as Error).message);
+        } finally {
+          setSwitching(false);
+        }
+      },
+    });
+  };
+
   const page = useMemo(() => {
     switch (route) {
       case 'projects':
         return <Projects session={session} onChanged={onSessionRefresh} />;
       case 'sync':
-        return <Sync />;
+        return <Sync session={session} />;
       case 'agents':
         return <Agents session={session} createSignal={createSignal} />;
       case 'skills':
@@ -106,11 +180,24 @@ export default function Shell({ session, onSessionRefresh }: Props) {
       case 'prompts':
         return <Prompts session={session} />;
       case 'browser':
-        return <BrowserLab session={session} />;
+        return <BrowserLab session={session} onCreateTestCase={openTestCase} />;
       case 'tests':
-        return <TestCases session={session} />;
+        return (
+          <TestCases
+            session={session}
+            draft={testDraft}
+            onDraftConsumed={() => setTestDraft(null)}
+            onOpenKnowledge={openKnowledge}
+          />
+        );
       case 'knowledge':
-        return <Knowledge session={session} />;
+        return (
+          <Knowledge
+            session={session}
+            initialQuery={knowledgeQuery}
+            onQueryConsumed={() => setKnowledgeQuery(null)}
+          />
+        );
       case 'history':
         return <History />;
       case 'doctor':
@@ -118,7 +205,8 @@ export default function Shell({ session, onSessionRefresh }: Props) {
       default:
         return <Overview session={session} onNavigate={go} onCreateAgent={openCreate} />;
     }
-  }, [route, session, createSignal]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [route, session, createSignal, testDraft, knowledgeQuery]);
 
   return (
     <div className="ab-shell-bg flex h-screen overflow-hidden">
@@ -133,39 +221,51 @@ export default function Shell({ session, onSessionRefresh }: Props) {
           </div>
         </div>
 
-        <div className="mono-label px-5 pb-2 text-[9px] text-[#6f857c]">Workspace</div>
-        <nav className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-3 pb-2">
-          {NAV.map((item) => {
-            const active = route === item.key;
-            const meta = ROUTES[item.key];
-            return (
-              <button
-                key={item.key}
-                type="button"
-                onClick={() => go(item.key)}
-                className={`group flex items-center gap-3 rounded-lg px-3 py-2.5 text-left transition-colors ${
-                  active
-                    ? 'bg-white/[0.09] text-[#f4f0e6]'
-                    : 'text-[#b9c8c1] hover:bg-white/[0.045] hover:text-[#f4f0e6]'
-                }`}
-              >
-                <span
-                  className={`flex h-7 w-7 items-center justify-center rounded-md text-[14px] ${
-                    active ? 'bg-[#4fae8f]/20 text-[#7fd3b6]' : 'bg-white/[0.05] text-[#8ba196]'
-                  }`}
-                >
-                  {item.icon}
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block text-[13px] font-medium leading-tight">{meta.label}</span>
-                  <span className="mono-label block truncate text-[8px] text-[#6f857c]">
-                    {meta.hint}
-                  </span>
-                </span>
-                {active && <span className="h-1.5 w-1.5 rounded-full bg-[#7fd3b6]" />}
-              </button>
-            );
-          })}
+        <nav className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-3 pb-2">
+          {NAV_GROUPS.map((group) => (
+            <div key={group.label} className="mb-1">
+              <div className="mono-label px-3 pb-1 pt-2 text-[8px] text-[#6f857c]">
+                {group.label}
+              </div>
+              <div className="flex flex-col gap-0.5">
+                {group.items.map((item) => {
+                  const active = route === item.key;
+                  const meta = ROUTES[item.key];
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => go(item.key)}
+                      className={`group flex items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors ${
+                        active
+                          ? 'bg-white/[0.09] text-[#f4f0e6]'
+                          : 'text-[#b9c8c1] hover:bg-white/[0.045] hover:text-[#f4f0e6]'
+                      }`}
+                    >
+                      <span
+                        className={`flex h-7 w-7 items-center justify-center rounded-md text-[14px] ${
+                          active
+                            ? 'bg-[#4fae8f]/20 text-[#7fd3b6]'
+                            : 'bg-white/[0.05] text-[#8ba196]'
+                        }`}
+                      >
+                        {item.icon}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-[13px] font-medium leading-tight">
+                          {meta.label}
+                        </span>
+                        <span className="mono-label block truncate text-[8px] text-[#6f857c]">
+                          {meta.hint}
+                        </span>
+                      </span>
+                      {active && <span className="h-1.5 w-1.5 rounded-full bg-[#7fd3b6]" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
         </nav>
 
         <div className="shrink-0 px-4 pb-4 pt-4">
@@ -187,6 +287,29 @@ export default function Shell({ session, onSessionRefresh }: Props) {
             <span className="mono-label text-[10px] text-muted">{ROUTES[route].sub}</span>
           </div>
           <div className="flex items-center gap-3">
+            {session.projects.length > 0 ? (
+              <Tooltip title={session.activeProjectPath || '未选择当前项目'}>
+                <Select
+                  size="small"
+                  value={session.activeProjectId || undefined}
+                  placeholder="选择当前项目"
+                  className="min-w-[180px]"
+                  style={{ width: 210 }}
+                  loading={switching}
+                  onChange={switchProject}
+                  optionFilterProp="label"
+                  showSearch
+                  options={session.projects.map((project) => ({
+                    value: project.id,
+                    label: project.name,
+                  }))}
+                />
+              </Tooltip>
+            ) : (
+              <Button size="small" onClick={() => go('projects')}>
+                添加项目
+              </Button>
+            )}
             <span className="flex items-center gap-1.5 rounded-full border border-line bg-white/60 px-2.5 py-1 text-[10px] text-muted">
               <span className="h-1.5 w-1.5 rounded-full bg-accent" />
               LOCAL · {session.browserPort}
@@ -204,7 +327,12 @@ export default function Shell({ session, onSessionRefresh }: Props) {
         </header>
 
         <main className="ab-scroll min-h-0 flex-1 overflow-y-auto">
-          <div className="ab-fade-in mx-auto w-full max-w-[1400px] px-7 py-7">{page}</div>
+          <div
+            key={`${route}:${session.activeProjectId}`}
+            className="ab-fade-in mx-auto w-full max-w-[1400px] px-7 py-7"
+          >
+            {page}
+          </div>
         </main>
       </div>
 

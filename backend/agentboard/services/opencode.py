@@ -25,6 +25,10 @@ from agentboard.services.agent_skills import (
 )
 from agentboard.services.backup import BackupStore
 from agentboard.services.frontmatter import agent_meta, dump_agent_markdown, split_frontmatter
+from agentboard.services.project_sync import (
+    apply_project_sync,
+    preview_project_sync as preview_project_sync_files,
+)
 from agentboard.services.skills import (
     COPY_IGNORE,
     default_skill_dir,
@@ -35,6 +39,7 @@ from agentboard.services.skills import (
     write_skill_markdown,
 )
 from agentboard.services.test_steps import normalize_steps
+from agentboard.services.text_clean import looks_corrupted, strip_control_chars
 
 log = logging.getLogger("agentboard.opencode")
 
@@ -63,7 +68,10 @@ def run_cli(
     exe = shutil.which("opencode")
     if not exe:
         raise OpenCodeNotFound("未找到 opencode CLI，请先安装 OpenCode V2")
-    cmd = [exe, *args]
+    # NUL bytes in a prompt make Popen raise "embedded null character" before
+    # the CLI even starts, so sanitise every argument here as a last line of
+    # defence against corrupt agent/skill bodies coming from disk.
+    cmd = [exe, *(strip_control_chars(str(arg)) for arg in args)]
     if exe.lower().endswith((".cmd", ".bat")):
         cmd = ["cmd", "/c", *cmd]
     if on_line is None:
@@ -144,7 +152,9 @@ def _prepare_cli_prompt(prompt: str, limit: int = 6_000) -> str:
 
     # opencode on Windows is a .cmd wrapper: multi-line arguments get split
     # by cmd.exe, so keep the whole prompt on one line.
-    text = "；".join(part.strip() for part in prompt.splitlines() if part.strip())
+    text = "；".join(
+        part.strip() for part in strip_control_chars(prompt).splitlines() if part.strip()
+    )
     # Neutralize characters that cmd.exe would otherwise interpret.
     text = (
         text.replace('"', '“')
@@ -304,10 +314,19 @@ class OpenCodeService:
 
     @staticmethod
     def _remove_path(path: Path) -> None:
-        if path.is_dir():
-            shutil.rmtree(path, ignore_errors=True)
-        elif path.exists():
-            path.unlink()
+        for attempt in range(6):
+            try:
+                if path.is_dir():
+                    shutil.rmtree(path)
+                elif path.exists():
+                    path.unlink()
+                return
+            except FileNotFoundError:
+                return
+            except PermissionError:
+                if attempt == 5:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
 
     @staticmethod
     def _remove_tree(path: Path) -> None:
@@ -497,60 +516,95 @@ class OpenCodeService:
         except Exception as exc:  # noqa: BLE001
             log.warning("project overlay reconcile failed: %s", exc)
 
-    def _migrate_legacy_project(
-        self, project: dict[str, Any], backup_root: Path
-    ) -> dict[str, int]:
-        base = Path(project["path"])
-        counts = {"agents": 0, "skills": 0, "commands": 0}
-        if not base.is_dir():
-            return counts
-        store_agents = self._store_agents(project["id"])
-        store_skills = self._store_skills(project["id"])
-        store_commands = self._store_commands(project["id"])
-        agent_root = base / ".opencode" / "agents"
-        if agent_root.is_dir():
-            for source in sorted(agent_root.rglob("*.md")):
-                rel = source.relative_to(agent_root)
-                backup = backup_root / "agents" / rel
-                backup.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(source, backup)
-                destination = store_agents / rel
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(source, destination)
-                counts["agents"] += 1
-                log.info("synced project agent %s:%s", project["id"], rel.as_posix())
+    def _store_has_entries(self, project_id: str) -> bool:
+        for kind in ("agents", "skills", "commands"):
+            root = self._store_root(project_id) / kind
+            if root.is_dir() and any(path.is_file() for path in root.rglob("*")):
+                return True
+        return False
 
-        for skills_root in (base / "skills", base / ".opencode" / "skills"):
-            if not skills_root.is_dir():
-                continue
-            for skill_md in sorted(skills_root.rglob("SKILL.md")):
-                source_dir = skill_md.parent
-                rel = source_dir.relative_to(skills_root)
-                backup = backup_root / "skills" / rel
-                backup.parent.mkdir(parents=True, exist_ok=True)
-                if backup.exists():
-                    shutil.rmtree(backup)
-                shutil.copytree(source_dir, backup)
-                destination = store_skills / rel
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copytree(source_dir, destination, dirs_exist_ok=True)
-                counts["skills"] += 1
-                log.info("synced project skill %s:%s", project["id"], rel.as_posix())
+    @staticmethod
+    def _new_migration_root(settings: Settings) -> Path:
+        return (
+            settings.home
+            / "migrations"
+            / f"{datetime.now():%Y%m%d-%H%M%S-%f}"
+        )
 
-        for commands_root in (base / ".opencode" / "commands", base / "commands"):
-            if not commands_root.is_dir():
-                continue
-            for source in sorted(commands_root.rglob("*.md")):
-                rel = source.relative_to(commands_root)
-                backup = backup_root / "commands" / rel
-                backup.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(source, backup)
-                destination = store_commands / rel
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(source, destination)
-                counts["commands"] += 1
-                log.info("synced project command %s:%s", project["id"], rel.as_posix())
-        return counts
+    def _sync_project_files(
+        self,
+        project: dict[str, Any],
+        *,
+        overwrite: bool = True,
+        prune: bool = False,
+        backup_root: Path,
+    ) -> dict[str, Any]:
+        result = apply_project_sync(
+            Path(project["path"]),
+            self._store_root(project["id"]),
+            backup_root,
+            overwrite=overwrite,
+            prune=prune,
+        )
+        by_kind = {"agents": 0, "skills": 0, "commands": 0}
+        for change in result["changes"]:
+            if change["status"] in {"new", "modified"}:
+                by_kind[change["kind"]] = by_kind.get(change["kind"], 0) + 1
+        return {**result, **by_kind}
+
+    def preview_project_sync(self, project_id: str | None = None) -> dict[str, Any]:
+        project = self.require_project(project_id)
+        preview = preview_project_sync_files(
+            Path(project["path"]), self._store_root(project["id"])
+        )
+        return {
+            "project": project,
+            "projectId": project["id"],
+            **preview,
+        }
+
+    def sync_project(
+        self,
+        project_id: str | None = None,
+        *,
+        overwrite: bool = True,
+        prune: bool = False,
+    ) -> dict[str, Any]:
+        project = self.require_project(project_id)
+        backup_root = self._new_migration_root(self.settings) / project["id"]
+        result = self._sync_project_files(
+            project,
+            overwrite=overwrite,
+            prune=prune,
+            backup_root=backup_root,
+        )
+        changed = any(
+            result["counts"].get(key, 0) for key in ("new", "modified", "deleted")
+        )
+        reload_result = None
+        if project["id"] == self.settings.active_project_id and (
+            changed or not self._overlay_consistent(project["id"])
+        ):
+            try:
+                self._apply_overlay(project["id"], adopt_old=False)
+                reload_result = self.reload(project["id"])
+            except Exception as exc:  # noqa: BLE001
+                log.warning("overlay after project sync failed: %s", exc)
+                reload_result = {"ok": False, "output": str(exc)}
+        self._project_state_ready = False
+        return {
+            "ok": True,
+            "project": project,
+            "projectId": project["id"],
+            "backupDir": str(backup_root),
+            "agents": result["agents"],
+            "skills": result["skills"],
+            "commands": result["commands"],
+            "counts": result["counts"],
+            "changes": result["changes"],
+            "preview": result["preview"],
+            "reload": reload_result,
+        }
 
     def ensure_project_state(self) -> None:
         signature = tuple(
@@ -562,16 +616,21 @@ class OpenCodeService:
         self._project_state_signature = signature
         if not self.settings.projects:
             return
-        backup_root = (
-            self.settings.home
-            / "migrations"
-            / f"{datetime.now():%Y%m%d-%H%M%S-%f}"
-        )
         for project in self.settings.projects:
+            # Only adopt project files when AgentBoard has no copy yet. Once the
+            # store has content it is authoritative; updates require an explicit
+            # "import project config" action with a preview.
+            if self._store_has_entries(project["id"]):
+                continue
             try:
-                self._migrate_legacy_project(project, backup_root / project["id"])
+                self._sync_project_files(
+                    project,
+                    overwrite=True,
+                    prune=False,
+                    backup_root=self._new_migration_root(self.settings) / project["id"],
+                )
             except Exception as exc:  # noqa: BLE001
-                log.warning("migrate project %s failed: %s", project["id"], exc)
+                log.warning("initial project import failed for %s: %s", project["id"], exc)
         self._reconcile_overlay()
 
     def activate_project(self, project_id: str, adopt: bool = True) -> dict[str, Any]:
@@ -612,10 +671,10 @@ class OpenCodeService:
                 except Exception as exc:  # noqa: BLE001
                     log.warning("overlay after project removal failed: %s", exc)
 
-    def sync_all_projects(self) -> dict[str, Any]:
-        backup_root = (
-            self.settings.home / "migrations" / f"{datetime.now():%Y%m%d-%H%M%S-%f}"
-        )
+    def sync_all_projects(
+        self, *, overwrite: bool = True, prune: bool = False
+    ) -> dict[str, Any]:
+        backup_root = self._new_migration_root(self.settings)
         results: list[dict[str, Any]] = []
         changed_projects: set[str] = set()
         for project in self.settings.projects:
@@ -629,11 +688,22 @@ class OpenCodeService:
                 "ok": True,
             }
             try:
-                counts = self._migrate_legacy_project(
-                    project, backup_root / project["id"]
+                result = self._sync_project_files(
+                    project,
+                    overwrite=overwrite,
+                    prune=prune,
+                    backup_root=backup_root / project["id"],
                 )
-                entry.update(counts)
-                if counts["agents"] or counts["skills"] or counts["commands"]:
+                entry.update(
+                    agents=result["agents"],
+                    skills=result["skills"],
+                    commands=result["commands"],
+                    counts=result["counts"],
+                )
+                if any(
+                    result["counts"].get(key, 0)
+                    for key in ("new", "modified", "deleted")
+                ):
                     changed_projects.add(project["id"])
             except Exception as exc:  # noqa: BLE001
                 entry["ok"] = False
@@ -854,11 +924,16 @@ class OpenCodeService:
             raise ValueError(f"Skill 不存在或不在当前作用域：{labels}")
         return resolved, missing
 
+    def _read_agent_text(self, path: Path) -> str:
+        """Read an agent file, dropping NULs so corrupt bytes stay out of the UI."""
+
+        return strip_control_chars(path.read_text(encoding="utf-8", errors="replace"))
+
     def _agent_skill_state(self, path: Path) -> list[dict[str, Any]]:
         if not path.is_file():
             return []
         try:
-            text = path.read_text(encoding="utf-8", errors="replace")
+            text = self._read_agent_text(path)
         except OSError:
             return []
         _, body, _ = split_frontmatter(text)
@@ -906,7 +981,7 @@ class OpenCodeService:
                 if scope == "global" and path.resolve() in overlay_agents:
                     continue
                 try:
-                    text = path.read_text(encoding="utf-8", errors="replace")
+                    text = self._read_agent_text(path)
                 except OSError:
                     continue
                 meta, body, had_frontmatter = split_frontmatter(text)
@@ -952,7 +1027,7 @@ class OpenCodeService:
         if not path.exists():
             raise ValueError(f"Agent 不存在: {scope}:{agent_id}")
         project = self.settings.project_by_id(project_id) if scope == "project" else None
-        meta, body, _ = split_frontmatter(path.read_text(encoding="utf-8", errors="replace"))
+        meta, body, _ = split_frontmatter(self._read_agent_text(path))
         linked_refs, clean_body = parse_skills_block(body)
         linked, missing = self.resolve_agent_skills(
             scope,
@@ -1010,7 +1085,7 @@ class OpenCodeService:
             and old_target.resolve() != target.resolve()
         )
 
-        raw_body = payload.get("body") or ""
+        raw_body = strip_control_chars(str(payload.get("body") or ""))
         body_items, clean_body = parse_skills_block(raw_body)
         # The file is the source of truth for what was linked before this save.
         state_path = old_target if moving and old_target else target
@@ -1619,7 +1694,7 @@ class OpenCodeService:
             _, body, had_frontmatter = split_frontmatter(markdown)
             if had_frontmatter:
                 markdown = body.strip()
-        return markdown
+        return strip_control_chars(markdown)
 
     def generate_agent_markdown(
         self,
@@ -1636,7 +1711,13 @@ class OpenCodeService:
         scope = str(payload.get("scope") or "global")
         project_id = self._resolve_project_id(scope, payload.get("projectId"))
         mode = str(payload.get("mode") or "primary")
-        current_body = str(payload.get("body") or "").strip()
+        warnings: list[str] = []
+        current_body = strip_control_chars(str(payload.get("body") or "")).strip()
+        if looks_corrupted(current_body):
+            current_body = ""
+            warnings.append(
+                "当前正文疑似乱码（文件可能已损坏），生成时已忽略；请在生成后检查并重新保存"
+            )
         if len(current_body) > 4_000:
             current_body = current_body[:4_000] + "…（已截断）"
 
@@ -1719,7 +1800,13 @@ Agent 描述：{description}
             raise GenerationError(
                 "AI 没有返回可用正文，请检查 OpenCode 默认模型是否可用后重试", log
             )
-        return {"ok": True, "markdown": markdown, "skills": skills, "log": log}
+        return {
+            "ok": True,
+            "markdown": markdown,
+            "skills": skills,
+            "warnings": warnings,
+            "log": log,
+        }
 
     def generate_skill_markdown(
         self,
@@ -1731,9 +1818,13 @@ Agent 描述：{description}
         name = str(payload.get("name") or "").strip()
         description = str(payload.get("description") or "").strip()
         description_zh = str(payload.get("descriptionZh") or "").strip()
-        current_body = str(payload.get("body") or "").strip()
+        warnings: list[str] = []
+        current_body = strip_control_chars(str(payload.get("body") or "")).strip()
         if not description and not description_zh:
             raise ValueError("请先填写中文描述，再让 AI 生成正文")
+        if looks_corrupted(current_body):
+            current_body = ""
+            warnings.append("当前正文疑似乱码（文件可能已损坏），生成时已忽略；请检查生成结果")
         if len(current_body) > 3_000:
             current_body = current_body[:3_000] + "…（已截断）"
 
@@ -1780,7 +1871,7 @@ Skill 名称：{name or '未填写'}
             raise GenerationError(
                 "AI 没有返回可用正文，请检查 OpenCode 默认模型是否可用后重试", log
             )
-        return {"ok": True, "markdown": markdown, "log": log}
+        return {"ok": True, "markdown": markdown, "warnings": warnings, "log": log}
 
     def generate_test_case_steps(
         self,

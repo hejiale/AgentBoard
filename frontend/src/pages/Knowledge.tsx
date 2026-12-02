@@ -50,6 +50,8 @@ import { formatTime } from '../utils';
 
 interface Props {
   session: SessionBootstrap;
+  initialQuery?: { query: string; tab?: string } | null;
+  onQueryConsumed?: () => void;
 }
 
 const SOURCE_LABELS: Record<string, string> = {
@@ -215,7 +217,7 @@ function ApiEndpointCard({ endpoint }: { endpoint: KbApiEndpoint }) {
   );
 }
 
-export default function Knowledge({ session }: Props) {
+export default function Knowledge({ session, initialQuery, onQueryConsumed }: Props) {
   const { message } = AntApp.useApp();
   const [stats, setStats] = useState<KbStats | null>(null);
   const [loading, setLoading] = useState(false);
@@ -280,11 +282,13 @@ export default function Knowledge({ session }: Props) {
       .finally(() => setSearching(false));
   };
 
-  const loadErrors = () => {
+  const loadErrors = (overrides: { keyword?: string; status?: string } = {}) => {
     const params = new URLSearchParams();
     if (projectFilter !== 'all') params.set('projectId', projectFilter);
-    if (errorStatus !== 'all') params.set('status', errorStatus);
-    if (errorKeyword.trim()) params.set('q', errorKeyword.trim());
+    const status = overrides.status ?? errorStatus;
+    const keyword = overrides.keyword ?? errorKeyword;
+    if (status !== 'all') params.set('status', status);
+    if (keyword.trim()) params.set('q', keyword.trim());
     params.set('limit', '200');
     return api<{ errors: KbErrorSignature[] }>(`/kb/errors?${params.toString()}`)
       .then((data) => setErrors(data.errors))
@@ -302,6 +306,21 @@ export default function Knowledge({ session }: Props) {
     loadAll();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectFilter, errorStatus]);
+
+  useEffect(() => {
+    if (!initialQuery) return;
+    if (initialQuery.tab === 'errors') {
+      setTab('errors');
+      setErrorKeyword(initialQuery.query);
+      void loadErrors({ keyword: initialQuery.query });
+    } else {
+      setTab('search');
+      setQuery(initialQuery.query);
+      void search(initialQuery.query);
+    }
+    onQueryConsumed?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialQuery]);
 
   const fetchApiConfig = async (projectId: string) => {
     const data = await api<{

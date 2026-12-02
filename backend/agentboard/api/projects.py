@@ -14,7 +14,12 @@ from fastapi import APIRouter, Depends
 
 from agentboard.api.deps import get_opencode, get_settings
 from agentboard.config import Settings
-from agentboard.schemas import ActiveProjectPayload, ProjectPayload, ProjectUpdatePayload
+from agentboard.schemas import (
+    ActiveProjectPayload,
+    ProjectPayload,
+    ProjectSyncPayload,
+    ProjectUpdatePayload,
+)
 from agentboard.services.opencode import OpenCodeService
 
 router = APIRouter(prefix="/projects", tags=["projects"])
@@ -116,12 +121,38 @@ def pick_project_folder() -> dict[str, str]:
     return {"path": str(resolved)}
 
 
-@router.post("/sync")
-def sync_projects(
+@router.post("/sync/preview")
+def preview_project_sync(
+    payload: ProjectSyncPayload,
     settings: Settings = Depends(get_settings),
     opencode: OpenCodeService = Depends(get_opencode),
 ) -> dict[str, Any]:
-    result = opencode.sync_all_projects()
+    result = opencode.preview_project_sync(payload.projectId)
+    state = _state(settings)
+    state.update(result)
+    return state
+
+
+@router.post("/sync")
+def sync_projects(
+    payload: ProjectSyncPayload | None = None,
+    settings: Settings = Depends(get_settings),
+    opencode: OpenCodeService = Depends(get_opencode),
+) -> dict[str, Any]:
+    payload = payload or ProjectSyncPayload()
+    if payload.projectId:
+        result = opencode.sync_project(
+            payload.projectId,
+            overwrite=payload.overwrite,
+            prune=payload.prune,
+        )
+        state = _state(settings)
+        state.update(result)
+        return state
+    result = opencode.sync_all_projects(
+        overwrite=payload.overwrite,
+        prune=payload.prune,
+    )
     state = _state(settings)
     state.update(result)
     return state

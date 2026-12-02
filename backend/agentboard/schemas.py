@@ -195,6 +195,22 @@ class ActiveProjectPayload(BaseModel):
     projectId: str = Field(min_length=1, max_length=80)
 
 
+class ProjectSyncPayload(BaseModel):
+    projectId: str | None = Field(default=None, max_length=80)
+    overwrite: bool = True
+    prune: bool = False
+
+
+class CheckRunPayload(BaseModel):
+    preset: str = Field(min_length=1, max_length=100)
+    projectId: str | None = Field(default=None, max_length=80)
+    timeoutSeconds: int = Field(default=180, ge=10, le=600)
+
+
+class McpInstallPayload(BaseModel):
+    names: list[str] = Field(default_factory=list, max_length=10)
+
+
 class SettingsPayload(BaseModel):
     projectRoot: str | None = None
     opencodeConfigDir: str | None = None
@@ -211,6 +227,7 @@ class TestCasePayload(BaseModel):
     steps: str = Field(default="", max_length=20_000)
     username: str = Field(default="", max_length=200)
     password: str | None = Field(default=None, max_length=500)
+    tags: str = Field(default="", max_length=200)
 
     @field_validator("name", "url")
     @classmethod

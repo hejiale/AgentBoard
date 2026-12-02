@@ -7,6 +7,8 @@ from typing import Any
 
 import yaml
 
+from agentboard.services.text_clean import strip_control_chars
+
 FIELD_ORDER = ("description", "mode", "model", "color", "steps", "hidden", "permissions")
 
 
@@ -66,7 +68,7 @@ def dump_agent_markdown(meta: dict[str, Any], body: str) -> str:
         lines.append(f"{key}: {_scalar(value)}")
     lines.append("---")
     lines.append("")
-    return "\n".join(lines) + body.strip() + "\n"
+    return "\n".join(lines) + strip_control_chars(body).strip() + "\n"
 
 
 def agent_meta(payload: dict[str, Any]) -> dict[str, Any]:

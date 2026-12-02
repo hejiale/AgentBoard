@@ -1,15 +1,39 @@
 import { Plugin } from "@opencode/plugin"
 import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
+import { existsSync } from "node:fs"
 import { appendFile, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { promisify } from "node:util"
 import { fileURLToPath } from "node:url"
 
 const execFileAsync = promisify(execFile)
-const PYTHON = "D:\\AgentBoard\\backend\\.venv\\Scripts\\python.exe"
-const HOME = process.env.AGENTBOARD_HOME || "D:\\AgentBoardData"
+const PLUGIN_DIR = dirname(fileURLToPath(import.meta.url))
+const REPO_ROOT = process.env.AGENTBOARD_ROOT
+  ? resolve(process.env.AGENTBOARD_ROOT)
+  : resolve(PLUGIN_DIR, "..", "..")
+
+function resolvePython(): string {
+  const candidates = [
+    process.env.AGENTBOARD_PYTHON,
+    join(REPO_ROOT, "backend", ".venv", "Scripts", "python.exe"),
+    join(REPO_ROOT, "backend", ".venv", "bin", "python"),
+  ].filter((item): item is string => Boolean(item))
+  return candidates.find((item) => existsSync(item)) ?? "python"
+}
+
+function resolveHome(): string {
+  if (process.env.AGENTBOARD_HOME) return process.env.AGENTBOARD_HOME
+  const preferred = "D:\\AgentBoardData"
+  if (existsSync(preferred)) return preferred
+  const base = process.env.LOCALAPPDATA || process.env.APPDATA
+  if (base) return join(base, "AgentBoard")
+  return join(process.env.USERPROFILE || process.env.HOME || ".", ".agentboard")
+}
+
+const PYTHON = resolvePython()
+const HOME = resolveHome()
 const LOG = join(HOME, "logs", "opencode-api-doctor.log")
 const MIN_FINAL_CHARS = 80
 const MAX_FINAL_CHARS = 40_000

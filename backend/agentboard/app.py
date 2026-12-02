@@ -18,7 +18,10 @@ from agentboard.api import (
     agents,
     api_index,
     browser,
+    checks,
     history,
+    impact,
+    integrations,
     knowledge,
     ocr,
     projects,
@@ -179,6 +182,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(history.router, prefix="/api")
     app.include_router(browser.router, prefix="/api")
     app.include_router(test_cases.router, prefix="/api")
+    app.include_router(impact.router, prefix="/api")
+    app.include_router(checks.router, prefix="/api")
+    app.include_router(integrations.router, prefix="/api")
     app.include_router(knowledge.router, prefix="/api")
     app.include_router(api_index.router, prefix="/api")
     app.include_router(ocr.router, prefix="/api")

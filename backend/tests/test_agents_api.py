@@ -436,3 +436,82 @@ def test_generate_agent_failure_returns_process_log(tmp_path: Path, monkeypatch)
     assert "log" in body
     assert body["log"]["exitCode"] == 1
     assert "model unavailable" in body["log"]["stderr"]
+
+
+def test_generate_agent_prompt_drops_nul_body_bytes(tmp_path: Path, monkeypatch):
+    app, settings, _ = _app(tmp_path)
+    client = TestClient(app, headers={"x-agentboard-token": settings.token})
+    captured: dict[str, str] = {}
+    output = '{"type":"text","part":{"text":"新正文"}}\n'
+
+    def fake_run(args, **kwargs):
+        captured["prompt"] = args[-1]
+        return subprocess.CompletedProcess(args=[], returncode=0, stdout=output, stderr="")
+
+    monkeypatch.setattr("agentboard.services.opencode.run_cli", fake_run)
+    response = client.post(
+        "/api/agents/generate",
+        json={
+            "description": "调试接口",
+            "scope": "global",
+            "skills": [],
+            "body": "旧正文\x00\x00尾",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    assert "\x00" not in captured["prompt"]
+    assert "旧正文尾" in captured["prompt"]
+
+
+def test_generate_agent_ignores_replacement_heavy_body(tmp_path: Path, monkeypatch):
+    app, settings, _ = _app(tmp_path)
+    client = TestClient(app, headers={"x-agentboard-token": settings.token})
+    captured: dict[str, str] = {}
+    output = '{"type":"text","part":{"text":"新正文"}}\n'
+
+    def fake_run(args, **kwargs):
+        captured["prompt"] = args[-1]
+        return subprocess.CompletedProcess(args=[], returncode=0, stdout=output, stderr="")
+
+    monkeypatch.setattr("agentboard.services.opencode.run_cli", fake_run)
+    response = client.post(
+        "/api/agents/generate",
+        json={
+            "description": "调试接口",
+            "scope": "global",
+            "skills": [],
+            "body": "\ufffd" * 60,
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    assert "当前正文：无" in captured["prompt"]
+    assert response.json()["warnings"]
+
+
+def test_save_and_read_agent_strip_nul_from_body(tmp_path: Path, monkeypatch):
+    app, settings, opencode = _app(tmp_path)
+    monkeypatch.setattr(opencode, "reload", lambda *args, **kwargs: {"ok": True, "output": "stub"})
+    monkeypatch.setattr(opencode, "_agent_visible", lambda *args: True)
+    client = TestClient(app, headers={"x-agentboard-token": settings.token})
+
+    saved = client.post(
+        "/api/agents",
+        json={
+            "id": "no-nul",
+            "scope": "global",
+            "description": "x",
+            "mode": "primary",
+            "body": "正文\x00不应落盘",
+        },
+    )
+    assert saved.status_code == 200, saved.text
+
+    target = settings.home / "opencode" / "agents" / "no-nul.md"
+    raw = target.read_bytes()
+    assert b"\x00" not in raw
+    assert "正文不应落盘" in raw.decode("utf-8")
+
+    detail = client.get("/api/agents/no-nul", params={"scope": "global"}).json()
+    assert detail["body"] == "正文不应落盘"

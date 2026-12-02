@@ -1,85 +1,166 @@
-import { useState } from 'react';
-import { App as AntApp, Alert, Button, Empty, Tag } from 'antd';
-import { SyncOutlined } from '@ant-design/icons';
+import { useEffect, useMemo, useState } from 'react';
+import { Alert, App as AntApp, Button, Checkbox, Empty, Select, Tag } from 'antd';
+import { DiffOutlined, ReloadOutlined, SyncOutlined } from '@ant-design/icons';
+import type { SessionBootstrap } from '../api';
 import { postJson } from '../api';
 import PageHeader from '../components/PageHeader';
-import { shortPath } from '../utils';
 
-interface SyncProjectResult {
-  id: string;
+interface SyncChange {
+  kind: 'agents' | 'skills' | 'commands';
   name: string;
-  path: string;
-  agents: number;
-  skills: number;
-  commands: number;
-  ok: boolean;
-  error?: string;
+  status: 'new' | 'modified' | 'same' | 'deleted';
+  source: string;
+  target: string;
 }
 
-interface SyncResult {
+interface SyncPreview {
+  projectId: string;
+  counts: {
+    new: number;
+    modified: number;
+    same: number;
+    deleted: number;
+    skipped?: number;
+  };
+  changes: SyncChange[];
+  total: number;
+  hasChanges: boolean;
+}
+
+interface SyncResult extends SyncPreview {
   ok: boolean;
-  projects: SyncProjectResult[];
   agents: number;
   skills: number;
   commands: number;
   backupDir: string;
-  activeProjectId: string;
+  preview?: SyncPreview;
   reload?: { ok: boolean; output: string };
 }
 
-export default function Sync() {
-  const { message, modal } = AntApp.useApp();
-  const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<SyncResult | null>(null);
+const KIND_LABEL: Record<SyncChange['kind'], string> = {
+  agents: 'Agent',
+  skills: 'Skill',
+  commands: 'Command',
+};
 
-  const run = () => {
-    modal.confirm({
-      title: '同步所有项目的 Agent / Skill / Command？',
-      content: (
-        <div className="text-[13px] leading-6">
-          会扫描每个项目的 <span className="ab-code">.opencode/agents</span>、
-          <span className="ab-code">skills/</span>、
-          <span className="ab-code">.opencode/skills/</span>、
-          <span className="ab-code">.opencode/commands/</span>，
-          备份后复制到 AgentBoard 对应项目备份。
-          <strong>项目目录里的原文件会保留，不会被删除。</strong>
-          备份在 <span className="ab-code">migrations/</span>。
-        </div>
-      ),
-      okText: '开始同步',
-      cancelText: '取消',
-      onOk: async () => {
-        setBusy(true);
-        try {
-          const data = await postJson<SyncResult>('/projects/sync', {});
-          setResult(data);
-          if (data.reload && !data.reload.ok) {
-            message.warning(
-              `同步完成，但当前项目 opencode reload 未成功：${data.reload.output}`,
-            );
-          } else {
-            message.success(
-              `同步完成：${data.agents} 个 Agent，${data.skills} 个 Skill，${data.commands} 个 Command`,
-            );
-          }
-        } catch (err) {
-          message.error((err as Error).message);
-        } finally {
-          setBusy(false);
-        }
-      },
-    });
+const STATUS_LABEL: Record<SyncChange['status'], string> = {
+  new: '新增',
+  modified: '修改',
+  same: '相同',
+  deleted: '仅 AgentBoard 有',
+};
+
+const STATUS_COLOR: Record<SyncChange['status'], string> = {
+  new: 'green',
+  modified: 'gold',
+  same: 'default',
+  deleted: 'red',
+};
+
+interface Props {
+  session: SessionBootstrap;
+}
+
+export default function Sync({ session }: Props) {
+  const { message } = AntApp.useApp();
+  const [projectId, setProjectId] = useState(
+    session.activeProjectId || session.projects[0]?.id || '',
+  );
+  const [overwrite, setOverwrite] = useState(true);
+  const [prune, setPrune] = useState(false);
+  const [preview, setPreview] = useState<SyncPreview | null>(null);
+  const [result, setResult] = useState<SyncResult | null>(null);
+  const [busy, setBusy] = useState<'preview' | 'apply' | null>(null);
+
+  useEffect(() => {
+    const ids = new Set(session.projects.map((project) => project.id));
+    if (!projectId || !ids.has(projectId)) {
+      setProjectId(session.activeProjectId || session.projects[0]?.id || '');
+      setPreview(null);
+      setResult(null);
+    }
+  }, [projectId, session.activeProjectId, session.projects]);
+
+  useEffect(() => {
+    setPreview(null);
+    setResult(null);
+  }, [projectId]);
+
+  const project = useMemo(
+    () => session.projects.find((item) => item.id === projectId),
+    [projectId, session.projects],
+  );
+
+  const loadPreview = async () => {
+    if (!projectId) {
+      message.warning('请先选择项目');
+      return;
+    }
+    setBusy('preview');
+    try {
+      const data = await postJson<SyncPreview>('/projects/sync/preview', { projectId });
+      setPreview(data);
+      setResult(null);
+      if (data.hasChanges) {
+        message.success(
+          `发现 ${data.counts.new} 个新增、${data.counts.modified} 个修改、${data.counts.deleted} 个仅 AgentBoard 有的条目`,
+        );
+      } else {
+        message.info('项目目录与 AgentBoard 项目副本一致');
+      }
+    } catch (err) {
+      message.error((err as Error).message);
+    } finally {
+      setBusy(null);
+    }
   };
+
+  const apply = async () => {
+    if (!projectId) {
+      message.warning('请先选择项目');
+      return;
+    }
+    if (!preview) {
+      message.warning('请先扫描差异');
+      return;
+    }
+    setBusy('apply');
+    try {
+      const data = await postJson<SyncResult>('/projects/sync', {
+        projectId,
+        overwrite,
+        prune,
+      });
+      setResult(data);
+      setPreview(data.preview ?? preview);
+      const parts = [
+        data.counts.new ? `新增 ${data.counts.new}` : '',
+        data.counts.modified ? `修改 ${data.counts.modified}` : '',
+        data.counts.deleted ? `删除 ${data.counts.deleted}` : '',
+        data.counts.skipped ? `跳过 ${data.counts.skipped}` : '',
+      ].filter(Boolean);
+      message.success(`导入完成：${parts.join('，') || '没有变化'}`);
+      if (data.reload && !data.reload.ok) {
+        message.warning(`导入完成，但 opencode reload 未成功：${data.reload.output}`);
+      }
+    } catch (err) {
+      message.error((err as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const visibleChanges = (preview?.changes ?? []).filter((item) => item.status !== 'same');
 
   return (
     <div>
       <PageHeader
-        eyebrow="Project sync"
+        eyebrow="Project import"
         title="同步项目配置"
-        description="把各个项目目录里已有的 Agent / Skill / Command 同步到 AgentBoard，并保存为该项目的项目级备份。"
+        description="单向把项目目录里的 Agent / Skill / Command 导入 AgentBoard。先扫描差异，再决定是否覆盖同名条目；项目目录里的原文件不会被修改。"
         actions={
-          <Button type="primary" icon={<SyncOutlined />} loading={busy} onClick={run}>
-            同步所有项目
+          <Button icon={<ReloadOutlined />} onClick={loadPreview} loading={busy === 'preview'}>
+            重新扫描
           </Button>
         }
       />
@@ -88,91 +169,160 @@ export default function Sync() {
         type="info"
         showIcon
         className="mb-5"
-        message="同步是「复制」，不会删除项目文件"
+        message="AgentBoard 是主副本，项目目录只作为导入来源"
         description={
           <div className="text-[12px] leading-6">
-            项目目录里的 Agent / Skill / Command 会先备份到
-            <span className="ab-code mx-1">migrations/&lt;timestamp&gt;/</span>
-            再复制到 AgentBoard 项目备份；项目目录中的原文件会保留，方便继续在项目里维护。
-            当前项目同步后会自动执行 opencode reload。
+            导入时先备份，再写入 AgentBoard 的
+            <span className="ab-code mx-1">projects/&lt;id&gt;/</span>
+            副本。应用启动时不会再自动覆盖已有副本；只有 AgentBoard 还没有副本时才会做一次初始导入。
           </div>
         }
       />
 
-      <div className="ab-card rounded-xl">
-        {!result && !busy && (
+      <div className="ab-card mb-4 rounded-xl p-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <Select
+            value={projectId || undefined}
+            onChange={setProjectId}
+            className="min-w-[280px]"
+            placeholder="选择要导入的项目"
+            showSearch
+            optionFilterProp="label"
+            options={session.projects.map((item) => ({
+              value: item.id,
+              label: `${item.name} · ${item.path}`,
+            }))}
+            notFoundContent="还没有项目，请先在「项目」页添加"
+          />
+          <Button
+            type="primary"
+            icon={<DiffOutlined />}
+            loading={busy === 'preview'}
+            disabled={!projectId}
+            onClick={loadPreview}
+          >
+            扫描差异
+          </Button>
+          <Button
+            icon={<SyncOutlined />}
+            loading={busy === 'apply'}
+            disabled={!preview || !preview.hasChanges}
+            onClick={apply}
+          >
+            执行导入
+          </Button>
+          <span className="text-[11px] text-muted">
+            {project ? project.path : '未选择项目'}
+          </span>
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-line pt-3 text-[12px]">
+          <Checkbox checked={overwrite} onChange={(event) => setOverwrite(event.target.checked)}>
+            覆盖 AgentBoard 中内容不同的同名条目
+          </Checkbox>
+          <Checkbox checked={prune} onChange={(event) => setPrune(event.target.checked)}>
+            删除项目目录中已移除、但 AgentBoard 副本仍存在的条目
+          </Checkbox>
+          <span className="text-[11px] text-muted">
+            删除前会写入 <span className="ab-code">migrations/previous/</span>
+          </span>
+        </div>
+      </div>
+
+      {!project ? (
+        <div className="ab-card rounded-xl">
+          <Empty
+            className="py-12"
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description={<span className="text-[12px] text-muted">请先选择一个项目</span>}
+          />
+        </div>
+      ) : !preview ? (
+        <div className="ab-card rounded-xl">
           <Empty
             className="py-12"
             image={Empty.PRESENTED_IMAGE_SIMPLE}
             description={
               <span className="text-[12px] text-muted">
-                点击「同步所有项目」扫描项目目录中的 Agent / Skill / Command。
+                点击「扫描差异」查看项目目录与 AgentBoard 副本的差异。
               </span>
             }
           />
-        )}
+        </div>
+      ) : (
+        <>
+          <div className="mb-4 grid gap-3 sm:grid-cols-4">
+            {(
+              [
+                ['新增', preview.counts.new, 'text-accent'],
+                ['修改', preview.counts.modified, 'text-amber'],
+                ['仅 AgentBoard 有', preview.counts.deleted, 'text-danger'],
+                ['相同', preview.counts.same, 'text-muted'],
+              ] as const
+            ).map(([label, value, tone]) => (
+              <div key={label} className="ab-card rounded-xl px-4 py-3">
+                <div className="mono-label text-[8px] text-muted">{label}</div>
+                <div className={`mt-1 text-[20px] font-semibold ${tone}`}>{value}</div>
+              </div>
+            ))}
+          </div>
 
-        {result && (
-          <>
-            <div className="grid gap-4 border-b border-line p-5 sm:grid-cols-4">
-              <div>
-                <div className="mono-label text-[9px] text-muted">Projects</div>
-                <div className="mt-1 text-[20px] font-semibold">{result.projects.length}</div>
-              </div>
-              <div>
-                <div className="mono-label text-[9px] text-muted">Agents</div>
-                <div className="mt-1 text-[20px] font-semibold">{result.agents}</div>
-              </div>
-              <div>
-                <div className="mono-label text-[9px] text-muted">Skills</div>
-                <div className="mt-1 text-[20px] font-semibold">{result.skills}</div>
-              </div>
-              <div>
-                <div className="mono-label text-[9px] text-muted">Commands</div>
-                <div className="mt-1 text-[20px] font-semibold">{result.commands}</div>
+          <div className="ab-card rounded-xl">
+            <div className="flex items-center justify-between border-b border-line px-5 py-3">
+              <div className="text-[13px] font-semibold">差异明细</div>
+              <div className="text-[11px] text-muted">
+                共 {preview.total} 条，显示 {visibleChanges.length} 条变化
               </div>
             </div>
-
-            <div className="p-2">
-              {result.projects.map((project) => (
-                <div
-                  key={project.id}
-                  className="flex flex-wrap items-center gap-3 border-b border-line/70 px-3 py-3 last:border-b-0"
-                >
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-[13px] font-medium">{project.name}</span>
-                    <span className="ab-code block truncate text-[11px] text-muted">
-                      {project.path}
+            {visibleChanges.length === 0 ? (
+              <div className="px-4 py-10 text-center text-[12px] text-muted">
+                没有需要导入的变化。
+              </div>
+            ) : (
+              <div className="max-h-[520px] overflow-auto p-2">
+                {visibleChanges.map((item) => (
+                  <div
+                    key={`${item.kind}:${item.name}`}
+                    className="flex flex-wrap items-center gap-2 border-b border-line/70 px-3 py-2.5 last:border-b-0"
+                  >
+                    <Tag variant="filled" color={STATUS_COLOR[item.status]} className="!m-0">
+                      {STATUS_LABEL[item.status]}
+                    </Tag>
+                    <Tag variant="filled" className="!m-0">
+                      {KIND_LABEL[item.kind]}
+                    </Tag>
+                    <span className="ab-code min-w-0 flex-1 break-all text-[11px]">
+                      {item.name}
                     </span>
-                  </span>
-                  <Tag variant="filled" color={project.agents ? 'green' : 'default'}>
-                    Agent {project.agents}
-                  </Tag>
-                  <Tag variant="filled" color={project.skills ? 'green' : 'default'}>
-                    Skill {project.skills}
-                  </Tag>
-                  <Tag variant="filled" color={project.commands ? 'green' : 'default'}>
-                    Command {project.commands}
-                  </Tag>
-                  {project.ok ? (
-                    <Tag variant="filled" color="green" className="!m-0">
-                      已同步
-                    </Tag>
-                  ) : (
-                    <Tag variant="filled" color="red" className="!m-0" title={project.error}>
-                      失败
-                    </Tag>
-                  )}
-                </div>
-              ))}
-            </div>
+                    {item.status === 'deleted' ? (
+                      <span className="text-[10px] text-muted">仅存在于 AgentBoard</span>
+                    ) : (
+                      <span className="text-[10px] text-muted">来自项目目录</span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
 
-            <div className="border-t border-line px-5 py-3 text-[11px] text-muted">
-              备份目录：<span className="ab-code">{shortPath(result.backupDir, 3)}</span>
-            </div>
-          </>
-        )}
-      </div>
+          {result && (
+            <Alert
+              className="mt-4"
+              type="success"
+              showIcon
+              message="导入已完成"
+              description={
+                <div className="text-[12px] leading-6">
+                  <div>
+                    Agent {result.agents} · Skill {result.skills} · Command {result.commands}
+                  </div>
+                  <div className="ab-code break-all">备份：{result.backupDir}</div>
+                </div>
+              }
+            />
+          )}
+        </>
+      )}
     </div>
   );
 }

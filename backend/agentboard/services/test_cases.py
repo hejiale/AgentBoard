@@ -51,10 +51,14 @@ class TestCaseStore:
                     steps           TEXT NOT NULL DEFAULT '',
                     username        TEXT NOT NULL DEFAULT '',
                     password_secret TEXT NOT NULL DEFAULT '',
+                    tags            TEXT NOT NULL DEFAULT '',
                     created_at      TEXT NOT NULL,
                     updated_at      TEXT NOT NULL
                 )
                 """
+            )
+            self._ensure_column(
+                connection, "test_cases", "tags", "TEXT NOT NULL DEFAULT ''"
             )
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS idx_test_cases_project "
@@ -137,12 +141,22 @@ class TestCaseStore:
                 ),
             )
 
+    @staticmethod
+    def _ensure_column(
+        connection: sqlite3.Connection, table: str, column: str, definition: str
+    ) -> None:
+        columns = {
+            str(row["name"]) for row in connection.execute(f"PRAGMA table_info({table})")
+        }
+        if column not in columns:
+            connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
     def list(
         self, project_id: str | None = None, keyword: str | None = None
     ) -> list[dict[str, Any]]:
         query = (
             "SELECT id, project_id, name, url, steps, username, password_secret, "
-            "created_at, updated_at FROM test_cases"
+            "tags, created_at, updated_at FROM test_cases"
         )
         clauses: list[str] = []
         params: list[Any] = []
@@ -151,10 +165,10 @@ class TestCaseStore:
             params.append(project_id)
         if keyword:
             clauses.append(
-                "(name LIKE ? OR url LIKE ? OR description LIKE ? OR steps LIKE ?)"
+                "(name LIKE ? OR url LIKE ? OR description LIKE ? OR steps LIKE ? OR tags LIKE ?)"
             )
             like = f"%{keyword.strip()}%"
-            params.extend([like, like, like, like])
+            params.extend([like, like, like, like, like])
         if clauses:
             query += " WHERE " + " AND ".join(clauses)
         query += " ORDER BY updated_at DESC"
@@ -178,8 +192,8 @@ class TestCaseStore:
                 """
                 INSERT INTO test_cases (
                     id, project_id, name, url, description, steps,
-                    username, password_secret, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    username, password_secret, tags, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     case_id,
@@ -190,6 +204,7 @@ class TestCaseStore:
                     steps,
                     str(payload.get("username") or "").strip(),
                     protect_secret(payload.get("password")),
+                    str(payload.get("tags") or "").strip(),
                     now,
                     now,
                 ),
@@ -216,7 +231,7 @@ class TestCaseStore:
                 """
                 UPDATE test_cases SET
                     project_id = ?, name = ?, url = ?, description = ?, steps = ?,
-                    username = ?, password_secret = ?, updated_at = ?
+                    username = ?, password_secret = ?, tags = ?, updated_at = ?
                 WHERE id = ?
                 """,
                 (
@@ -227,6 +242,7 @@ class TestCaseStore:
                     steps,
                     str(payload.get("username") or "").strip(),
                     password_secret,
+                    str(payload.get("tags") or "").strip(),
                     now,
                     case_id,
                 ),
@@ -487,6 +503,7 @@ class TestCaseStore:
             "stepCount": count_steps(steps),
             "username": row["username"],
             "hasPassword": bool(row["password_secret"]),
+            "tags": row["tags"] or "",
             "createdAt": row["created_at"],
             "updatedAt": row["updated_at"],
         }

@@ -22,6 +22,7 @@ import httpx
 import yaml
 
 from agentboard.services.frontmatter import split_frontmatter
+from agentboard.services.text_clean import strip_control_chars
 
 MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024
 MAX_UNCOMPRESSED_BYTES = 40 * 1024 * 1024
@@ -92,10 +93,10 @@ def read_skill_text(path: Path) -> str:
     data = path.read_bytes()
     for encoding in ("utf-8-sig", "utf-8", "gb18030"):
         try:
-            return data.decode(encoding)
+            return strip_control_chars(data.decode(encoding))
         except UnicodeDecodeError:
             continue
-    return data.decode("utf-8", errors="replace")
+    return strip_control_chars(data.decode("utf-8", errors="replace"))
 
 
 def read_skill_markdown(path: Path) -> tuple[dict[str, Any], str]:
@@ -110,7 +111,7 @@ def build_skill_markdown(meta: dict[str, Any], body: str) -> str:
         sort_keys=False,
         default_flow_style=False,
     ).rstrip()
-    return f"---\n{frontmatter}\n---\n\n{body.strip()}\n"
+    return f"---\n{frontmatter}\n---\n\n{strip_control_chars(body).strip()}\n"
 
 
 def write_skill_markdown(path: Path, meta: dict[str, Any], body: str) -> None:
