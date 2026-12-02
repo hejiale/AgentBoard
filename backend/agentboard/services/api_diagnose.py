@@ -434,7 +434,6 @@ def _build_diagnosis(
 
 
 def _render_markdown(result: dict[str, Any]) -> str:
-    hints = result["hints"]
     diagnosis = result["diagnosis"]
     lines = [
         "# 截图接口排查",

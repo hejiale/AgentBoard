@@ -9,19 +9,6 @@ export interface ProjectItem {
   active?: boolean;
 }
 
-export interface SessionInfo {
-  token: string;
-  version: string | null;
-  dataDir: string;
-  referenceRoot: string;
-  projectRoot: string;
-  activeProjectId: string;
-  activeProjectPath: string;
-  projects: ProjectItem[];
-  configDir: string;
-  browserPort: number;
-}
-
 export interface AgentSummary {
   id: string;
   scope: Scope;
@@ -120,11 +107,6 @@ export interface GenerationJob extends GenerationLog {
   finishedAt: string | null;
 }
 
-export interface GenerationResult {
-  markdown: string;
-  log?: GenerationLog;
-}
-
 export interface SaveResult {
   ok: boolean;
   path: string;
@@ -214,17 +196,6 @@ export interface Screenshot {
   url: string;
   bytes: number;
   fullPage: boolean;
-}
-
-export interface BrowserResult {
-  ok: boolean;
-  status?: number | null;
-  warning?: string | null;
-  url: string | null;
-  title: string | null;
-  executable?: string | null;
-  events: BrowserEvent[];
-  screenshot: Screenshot;
 }
 
 export interface BrowserStatus {
@@ -412,17 +383,6 @@ export interface KbStats {
   lastSyncAt: string;
 }
 
-export interface KbCollection {
-  id: string;
-  projectId: string;
-  kind: string;
-  name: string;
-  description: string;
-  documents: number;
-  chunks: number;
-  updatedAt: string;
-}
-
 export interface KbSearchHit {
   chunkId: number;
   documentId: string;
@@ -580,35 +540,6 @@ export interface KbApiStats {
   edges: number;
   pages: number;
   lastRun: KbApiRun | null;
-}
-
-export interface KbOcrHints {
-  method: string | null;
-  paths: string[];
-  status: number | null;
-  operationId: string | null;
-  errorLines: string[];
-  words: string[];
-}
-
-export interface KbOcrResult {
-  ok: boolean;
-  imagePath: string;
-  ocr: {
-    engine: string;
-    text: string;
-    lines: Array<{ text: string; score?: number }>;
-  };
-  hints: KbOcrHints;
-  endpoints: KbApiEndpoint[];
-  similar: KbSearchHit[];
-  errors: KbErrorSignature[];
-  diagnosis: {
-    summary: string;
-    tips: string[];
-    citations: string[];
-  };
-  markdown: string;
 }
 
 export type PromptKind = 'snippet' | 'command';

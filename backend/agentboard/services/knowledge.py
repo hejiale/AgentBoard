@@ -31,12 +31,6 @@ STATUS_LABELS = {
     "cancelled": "已停止",
 }
 
-SOURCE_LABELS = {
-    "test_case": "测试用例",
-    "test_run": "执行记录",
-    "annotation": "排查记录",
-}
-
 ANNOTATION_LABELS = {
     "root_cause": "根因",
     "fix": "修复",
@@ -1170,7 +1164,7 @@ class KnowledgeStore:
                 args,
             ).fetchone()[0]
             runs = connection.execute(
-                f"SELECT COUNT(*) FROM kb_documents WHERE source_type = 'test_run'"
+                "SELECT COUNT(*) FROM kb_documents WHERE source_type = 'test_run'"
                 + (" AND project_id = ?" if project_id else ""),
                 args,
             ).fetchone()[0]
@@ -1443,9 +1437,6 @@ class KnowledgeStore:
             ).fetchone()
             if run is None:
                 raise ValueError("执行记录不存在")
-            case = connection.execute(
-                "SELECT name FROM test_cases WHERE id = ?", (run["case_id"],)
-            ).fetchone()
         project_id = str(run["project_id"])
         annotation_id = f"note-{uuid.uuid4().hex[:12]}"
         now = _now()

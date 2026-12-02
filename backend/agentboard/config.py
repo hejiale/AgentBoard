@@ -311,10 +311,6 @@ class Settings:
         return Path(project["path"]) if project else None
 
     @property
-    def project_root(self) -> Path:
-        return self.reference_root or Path.cwd()
-
-    @property
     def opencode_config_override(self) -> Path | None:
         raw = (self._data.get("opencodeConfigDir") or "").strip()
         return Path(raw).expanduser() if raw else None

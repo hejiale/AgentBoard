@@ -658,7 +658,7 @@ class OpenCodeService:
         self._reconcile_overlay()
 
     def activate_project(self, project_id: str, adopt: bool = True) -> dict[str, Any]:
-        project = self.require_project(project_id)
+        self.require_project(project_id)
         self.ensure_project_state()
         previous = self.settings.active_project_id
         if previous == project_id:
@@ -1022,7 +1022,6 @@ class OpenCodeService:
                 meta, body, had_frontmatter = split_frontmatter(text)
                 agent_id = path.relative_to(base).as_posix()[:-3]
                 stat = path.stat()
-                owned_key = self._owned_key(scope, agent_id, project_id)
                 linked_skills, _ = parse_skills_block(body)
                 result.append(
                     {

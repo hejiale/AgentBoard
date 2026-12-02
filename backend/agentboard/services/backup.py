@@ -185,14 +185,6 @@ class BackupStore:
             return {"ok": True, "id": backup_id, "restored": restored}
 
     # --------------------------------------------------------------- owned
-    def mark_owned(self, scope: str, agent_id: str) -> None:
-        with self._lock:
-            data = self._load()
-            key = f"{scope}:{agent_id}"
-            if key not in data["owned"].setdefault(scope, []):
-                data["owned"][scope].append(key)
-                self._save(data)
-
     def unmark_owned(self, scope: str, agent_id: str) -> None:
         with self._lock:
             data = self._load()

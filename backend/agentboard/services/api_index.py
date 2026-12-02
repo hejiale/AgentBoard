@@ -110,7 +110,6 @@ _IMPORT_RE = re.compile(
 _LOCAL_IMPORT_RE = re.compile(
     r"import\s+([A-Za-z_][A-Za-z0-9_]*)\s+from\s+['\"](@/pages/[^'\"]+)['\"]"
 )
-_LAZY_IMPORT_RE = re.compile(r"import\(\s*['\"](@/pages/[^'\"]+)['\"]\s*\)")
 _PAGES_ENTRY_RE = re.compile(
     r"([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(?:[A-Za-z_][A-Za-z0-9_]*\(\s*)*"
     r"(?:lazy\(\s*\(\)\s*=>\s*import\(\s*['\"]([^'\"]+)['\"]\s*\)\s*\)|"
@@ -128,11 +127,6 @@ _PAGES_PATHS_BLOCK_RE = re.compile(
 )
 _PAGE_PATH_ENTRY_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*:\s*['\"]([^'\"]+)['\"]")
 _PAGES_USAGE_RE = re.compile(r"Pages\.([A-Za-z0-9_.]+)")
-_LITERAL_RE = re.compile(
-    r"(?:(get|post|put|delete|patch)\s*(?:<[^>]*>)?\(\s*"
-    r"|url\s*:\s*)['\"`](/[^'\"`\s]+)['\"`]",
-    re.IGNORECASE,
-)
 
 
 def _now() -> str:
@@ -632,7 +626,6 @@ class ApiIndexStore:
             tags: str = "",
             service_file: str = "",
             service_name: str = "",
-            source_file: Path | None = None,
         ) -> None:
             method = method.upper()
             path = path.strip()
@@ -689,7 +682,6 @@ class ApiIndexStore:
                         operation_id=str(operation.get("operationId") or ""),
                         summary=str(operation.get("summary") or ""),
                         tags=", ".join(str(item) for item in tags),
-                        source_file=file,
                     )
 
         for file in service_files:
@@ -732,7 +724,6 @@ class ApiIndexStore:
                     summary=summary,
                     service_file=str(self._relative(file, root, workspace_root)).replace("\\", "/"),
                     service_name=service_name,
-                    source_file=file,
                 )
         return endpoints
 
