@@ -86,6 +86,8 @@ class CheckService:
                 f"脚本不存在：{preset}；可用：{', '.join(info.get('presets') or []) or '无'}"
             )
         manager = str(info["manager"])
+        if not shutil.which(manager):
+            raise ValueError(f"找不到包管理器：{manager}")
         command = [manager, "run", preset]
         timeout = max(10, min(int(timeout_seconds or 180), 600))
         started = time.monotonic()

@@ -6,8 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Query
 
-from agentboard.api.deps import get_settings
-from agentboard.config import Settings
+from agentboard.api.deps import get_checks
 from agentboard.schemas import CheckRunPayload
 from agentboard.services.checks import CheckService
 
@@ -17,17 +16,17 @@ router = APIRouter(prefix="/checks", tags=["checks"])
 @router.get("")
 def inspect_checks(
     projectId: str | None = Query(default=None),
-    settings: Settings = Depends(get_settings),
+    checks: CheckService = Depends(get_checks),
 ) -> dict[str, Any]:
-    return CheckService(settings).inspect(projectId)
+    return checks.inspect(projectId)
 
 
 @router.post("/run")
 def run_check(
     payload: CheckRunPayload,
-    settings: Settings = Depends(get_settings),
+    checks: CheckService = Depends(get_checks),
 ) -> dict[str, Any]:
-    return CheckService(settings).run(
+    return checks.run(
         payload.preset,
         payload.projectId,
         timeout_seconds=payload.timeoutSeconds,

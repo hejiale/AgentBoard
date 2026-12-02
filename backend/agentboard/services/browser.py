@@ -802,12 +802,28 @@ class BrowserManager:
             pass
         return self.scan_status()
 
+    def _scan_report(self, scan_id: str) -> dict[str, Path]:
+        entry = self._scan_reports.get(scan_id)
+        if entry is not None:
+            return entry
+        report = self.settings.logs_dir / "browser-lab" / scan_id / "report.json"
+        if not report.is_file():
+            raise ValueError("巡检报告不存在或已过期")
+        try:
+            data = json.loads(report.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(f"巡检报告无法读取：{exc}") from exc
+        shots = Path(str(data.get("screenshotDir") or report.parent / "shots"))
+        entry = {"logs": report.parent, "shots": shots}
+        self._scan_reports[scan_id] = entry
+        while len(self._scan_reports) > 20:
+            self._scan_reports.popitem(last=False)
+        return entry
+
     def scan_shot_path(self, scan_id: str, name: str) -> Path:
         if not SAFE_SCAN_RE.match(scan_id) or not SAFE_SHOT_RE.match(name):
             raise ValueError("非法的巡检截图路径")
-        entry = self._scan_reports.get(scan_id)
-        if entry is None:
-            raise ValueError("巡检报告不存在或已过期")
+        entry = self._scan_report(scan_id)
         path = entry["shots"] / name
         if not path.is_file():
             raise ValueError("截图不存在")
@@ -816,9 +832,7 @@ class BrowserManager:
     def reveal_scan(self, scan_id: str, kind: str = "logs") -> None:
         if not SAFE_SCAN_RE.match(scan_id) or kind not in {"logs", "shots"}:
             raise ValueError("非法的巡检报告")
-        entry = self._scan_reports.get(scan_id)
-        if entry is None:
-            raise ValueError("巡检报告不存在或已过期")
+        entry = self._scan_report(scan_id)
         folder = entry[kind]
         if not folder.is_dir():
             raise ValueError("巡检目录不存在或已过期")

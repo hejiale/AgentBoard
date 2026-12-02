@@ -517,6 +517,56 @@ class KnowledgeStore:
         self._write_signatures(bundle)
         return result
 
+    def auto_verify_case(self, case_id: str, run_id: str) -> int:
+        """Mark earlier error signatures as fixed when the same case passes.
+
+        Only signatures from older failed runs of this case are considered,
+        and signatures reproduced by the passing run are left untouched.
+        """
+        with self._lock, self._db() as connection:
+            run = connection.execute(
+                "SELECT * FROM test_runs WHERE id = ?", (run_id,)
+            ).fetchone()
+            if run is None or run["status"] != "passed":
+                return 0
+            rows = connection.execute(
+                """
+                SELECT DISTINCT rs.signature_hash
+                FROM kb_run_signatures rs
+                JOIN test_runs r ON r.id = rs.run_id
+                JOIN kb_error_signatures s
+                  ON s.project_id = rs.project_id
+                 AND s.signature_hash = rs.signature_hash
+                WHERE r.case_id = ?
+                  AND r.status IN ('failed', 'error', 'cancelled')
+                  AND r.started_at < ?
+                  AND s.status IN ('open', 'known')
+                  AND (
+                    s.kind IN ('step', 'http', 'pageerror')
+                    OR (s.kind = 'console' AND s.level = 'error')
+                  )
+                  AND rs.signature_hash NOT IN (
+                    SELECT signature_hash FROM kb_run_signatures
+                    WHERE run_id = ?
+                  )
+                """,
+                (case_id, run["started_at"], run_id),
+            ).fetchall()
+            hashes = [str(row["signature_hash"]) for row in rows]
+            if not hashes:
+                return 0
+            placeholders = ",".join("?" for _ in hashes)
+            cursor = connection.execute(
+                f"""
+                UPDATE kb_error_signatures SET
+                    status = 'fixed', verified_run_id = ?, updated_at = ?
+                WHERE project_id = ? AND status IN ('open', 'known')
+                  AND signature_hash IN ({placeholders})
+                """,
+                (run_id, _now(), run["project_id"], *hashes),
+            )
+            return cursor.rowcount
+
     def _run_bundle(self, run_id: str) -> dict[str, Any] | None:
         with self._lock, self._db() as connection:
             run = connection.execute(
@@ -885,7 +935,31 @@ class KnowledgeStore:
                         action = excluded.action,
                         selector = excluded.selector,
                         page_url = excluded.page_url,
-                        updated_at = excluded.updated_at
+                        updated_at = excluded.updated_at,
+                        status = CASE
+                            WHEN kb_error_signatures.status = 'fixed'
+                             AND kb_error_signatures.updated_at < ?
+                             AND (
+                                kb_error_signatures.verified_run_id IS NULL
+                                OR kb_error_signatures.verified_run_id IN (
+                                    SELECT id FROM test_runs WHERE started_at < ?
+                                )
+                             )
+                            THEN 'open'
+                            ELSE kb_error_signatures.status
+                        END,
+                        verified_run_id = CASE
+                            WHEN kb_error_signatures.status = 'fixed'
+                             AND kb_error_signatures.updated_at < ?
+                             AND (
+                                kb_error_signatures.verified_run_id IS NULL
+                                OR kb_error_signatures.verified_run_id IN (
+                                    SELECT id FROM test_runs WHERE started_at < ?
+                                )
+                             )
+                            THEN NULL
+                            ELSE kb_error_signatures.verified_run_id
+                        END
                     """,
                     (
                         project_id,
@@ -899,6 +973,10 @@ class KnowledgeStore:
                         page_url,
                         now,
                         now,
+                        str(run["started_at"] or ""),
+                        str(run["started_at"] or ""),
+                        str(run["started_at"] or ""),
+                        str(run["started_at"] or ""),
                     ),
                 )
                 connection.execute(
@@ -1166,7 +1244,14 @@ class KnowledgeStore:
     def get_document(self, doc_id: str) -> dict[str, Any] | None:
         with self._lock, self._db() as connection:
             row = connection.execute(
-                "SELECT * FROM kb_documents WHERE id = ?", (doc_id,)
+                """
+                SELECT d.*,
+                    (SELECT COUNT(*) FROM kb_chunks c
+                     WHERE c.document_id = d.id) AS chunk_count
+                FROM kb_documents d
+                WHERE d.id = ?
+                """,
+                (doc_id,),
             ).fetchone()
             if row is None:
                 return None
@@ -1343,6 +1428,12 @@ class KnowledgeStore:
     ) -> dict[str, Any]:
         if kind not in ANNOTATION_LABELS:
             raise ValueError("备注类型只能是 root_cause / fix / note")
+        run_id = str(run_id or "").strip()
+        if run_id.startswith("run:"):
+            run_id = run_id[4:]
+        run_id = run_id.split("#", 1)[0].strip()
+        if not run_id:
+            raise ValueError("执行记录不存在")
         content = (content or "").strip()
         if not content:
             raise ValueError("备注内容不能为空")

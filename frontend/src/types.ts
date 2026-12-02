@@ -266,6 +266,9 @@ export interface TestCaseDraft {
   projectId: string;
   name: string;
   url: string;
+  username?: string;
+  password?: string;
+  description?: string;
 }
 
 export interface TestCaseSummary {
@@ -337,6 +340,19 @@ export interface TestRun {
   steps: TestRunStep[];
   events: BrowserEvent[];
   artifacts: TestRunArtifact[];
+}
+
+export interface TestRunSummary {
+  id: string;
+  caseId: string;
+  projectId: string;
+  status: TestRunStatus;
+  startedAt: string;
+  finishedAt: string | null;
+  durationMs: number | null;
+  error: string;
+  pageUrl: string | null;
+  httpStatus: number | null;
 }
 
 export interface BrowserScan {

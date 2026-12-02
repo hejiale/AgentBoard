@@ -163,11 +163,18 @@ def update_project(
     project_id: str,
     payload: ProjectUpdatePayload,
     settings: Settings = Depends(get_settings),
+    opencode: OpenCodeService = Depends(get_opencode),
 ) -> dict[str, Any]:
     project = settings.update_project(project_id, name=payload.name, path=payload.path)
+    opencode.ensure_project_state()
+    reload_result = None
+    if settings.active_project_id == project_id:
+        reload_result = opencode.activate_project(project_id, adopt=False)
     state = _state(settings)
     state["ok"] = True
     state["project"] = project
+    if reload_result is not None:
+        state["reload"] = reload_result
     return state
 
 
@@ -178,7 +185,9 @@ def delete_project(
     opencode: OpenCodeService = Depends(get_opencode),
 ) -> dict[str, Any]:
     settings.remove_project(project_id)
-    opencode.handle_project_removed(project_id)
+    reload_result = opencode.handle_project_removed(project_id)
     state = _state(settings)
     state["ok"] = True
+    if reload_result is not None:
+        state["reload"] = reload_result
     return state

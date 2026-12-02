@@ -253,6 +253,20 @@ class OpenCodeService:
             return override
         return Path(self.paths()["config"])
 
+    def handle_config_dir_change(self) -> dict[str, Any]:
+        """Move the active project overlay out of the old config dir and into the new one."""
+        try:
+            self._remove_overlay(adopt=True)
+        except Exception as exc:  # noqa: BLE001 - keep the new setting, report the failure
+            return {"ok": False, "output": f"清理旧配置目录 overlay 失败：{exc}"}
+        active = self.settings.active_project_id
+        try:
+            if active:
+                return self.activate_project(active, adopt=False)
+            return self.reload()
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "output": str(exc)}
+
     def project_scopes(self) -> list[dict[str, Any]]:
         active = self.settings.active_project_id
         projects = []
@@ -578,6 +592,15 @@ class OpenCodeService:
             prune=prune,
             backup_root=backup_root,
         )
+        backup_id = ""
+        restore_files = result.get("restoreFiles") or []
+        if restore_files:
+            backup = self.backups.register(
+                restore_files,
+                "sync-import",
+                f"{project['name']} ({project['id']})",
+            )
+            backup_id = str(backup["id"])
         changed = any(
             result["counts"].get(key, 0) for key in ("new", "modified", "deleted")
         )
@@ -597,6 +620,7 @@ class OpenCodeService:
             "project": project,
             "projectId": project["id"],
             "backupDir": str(backup_root),
+            "backupId": backup_id,
             "agents": result["agents"],
             "skills": result["skills"],
             "commands": result["commands"],
@@ -659,7 +683,7 @@ class OpenCodeService:
             log.warning("project switch reload failed: %s", result.get("output", ""))
         return result
 
-    def handle_project_removed(self, project_id: str) -> None:
+    def handle_project_removed(self, project_id: str) -> dict[str, Any] | None:
         manifest_active = self._read_overlay().get("activeProjectId")
         if manifest_active == project_id:
             self._remove_overlay(adopt=True)
@@ -667,9 +691,12 @@ class OpenCodeService:
             if remaining:
                 try:
                     self._apply_overlay(remaining)
-                    self.reload(remaining)
+                    return self.reload(remaining)
                 except Exception as exc:  # noqa: BLE001
                     log.warning("overlay after project removal failed: %s", exc)
+                    return {"ok": False, "output": str(exc)}
+            return self.reload()
+        return None
 
     def sync_all_projects(
         self, *, overwrite: bool = True, prune: bool = False
@@ -700,6 +727,14 @@ class OpenCodeService:
                     commands=result["commands"],
                     counts=result["counts"],
                 )
+                restore_files = result.get("restoreFiles") or []
+                if restore_files:
+                    backup = self.backups.register(
+                        restore_files,
+                        "sync-import",
+                        f"{project['name']} ({project['id']})",
+                    )
+                    entry["backupId"] = str(backup["id"])
                 if any(
                     result["counts"].get(key, 0)
                     for key in ("new", "modified", "deleted")
@@ -2131,12 +2166,18 @@ Skill 名称：{name or '未填写'}
                     pass
             raise
 
+        backup_entry = self.backups.register(
+            [{"path": str(target), "existed": True, "snapshot": str(backup)}],
+            "delete-skill",
+            f"{scope}:{dir_name}",
+        )
         return {
             "ok": True,
             "dir": dir_name,
             "scope": scope,
             "projectId": project_id,
             "backup": str(backup),
+            "backupId": str(backup_entry["id"]),
             "reload": reload_result,
             "stillExists": target.exists(),
         }

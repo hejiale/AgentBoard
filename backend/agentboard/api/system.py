@@ -90,6 +90,9 @@ def write_settings(
 ) -> dict[str, Any]:
     patch: dict[str, Any] = {}
     warnings: list[str] = []
+    previous_config_dir = (
+        opencode.config_dir() if payload.opencodeConfigDir is not None else None
+    )
     if payload.projectRoot is not None:
         raw = payload.projectRoot.strip()
         if raw:
@@ -107,7 +110,7 @@ def write_settings(
                 settings.set_active_project(project["id"])
     if payload.opencodeConfigDir is not None:
         path = Path(payload.opencodeConfigDir).expanduser()
-        if payload.opencodeConfigDir and not path.exists():
+        if payload.opencodeConfigDir and not path.is_dir():
             raise ValueError(f"OpenCode 配置目录不存在: {path}")
         patch["opencodeConfigDir"] = str(path.resolve()) if payload.opencodeConfigDir else ""
 
@@ -124,6 +127,18 @@ def write_settings(
 
     settings.update(patch)
     opencode.paths(refresh=True)
+    if payload.opencodeConfigDir is not None:
+        try:
+            new_config_dir = opencode.config_dir()
+        except Exception:  # noqa: BLE001
+            new_config_dir = previous_config_dir
+        if new_config_dir != previous_config_dir:
+            result = opencode.handle_config_dir_change()
+            if not result.get("ok"):
+                warnings.append(
+                    "OpenCode 配置目录已保存，但 overlay 迁移或 reload 未成功："
+                    f"{result.get('output') or '未知原因'}"
+                )
     return {"ok": True, "settings": settings.data, "warnings": warnings}
 
 

@@ -757,6 +757,11 @@ export default function BrowserLab({ session, onCreateTestCase }: Props) {
                                 projectId: scan.projectId,
                                 name: target.title?.trim() || target.url,
                                 url: target.url,
+                                username: username.trim(),
+                                password,
+                                description: target.hasIssues
+                                  ? `Browser Lab 巡检发现 ${target.apiErrors} 个接口报错、${target.consoleErrors} 个 console error。`
+                                  : '',
                               })
                           : undefined
                       }

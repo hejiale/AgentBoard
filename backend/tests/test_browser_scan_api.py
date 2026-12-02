@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -59,6 +60,26 @@ def test_scan_forwards_project_and_credentials(tmp_path: Path, monkeypatch):
     assert captured["username"] == "demo"
     assert captured["password"] == "secret"
     assert captured["max_pages"] == 12
+
+
+def test_scan_screenshot_survives_restart_via_report_json(tmp_path: Path):
+    app, settings, _ = _app(tmp_path)
+    log_dir = settings.logs_dir / "browser-lab" / "scan-restart"
+    shot_dir = tmp_path / "shots-restart"
+    log_dir.mkdir(parents=True)
+    shot_dir.mkdir()
+    (shot_dir / "page-01.png").write_bytes(b"restored-png")
+    (log_dir / "report.json").write_text(
+        json.dumps({"id": "scan-restart", "screenshotDir": str(shot_dir)}),
+        encoding="utf-8",
+    )
+    app.state.browser._scan_reports.clear()
+
+    anonymous = TestClient(app)
+    image = anonymous.get("/api/browser/scans/scan-restart/shots/page-01.png")
+
+    assert image.status_code == 200
+    assert image.content == b"restored-png"
 
 
 def test_unknown_api_returns_json_404_instead_of_spa_fallback(tmp_path: Path):

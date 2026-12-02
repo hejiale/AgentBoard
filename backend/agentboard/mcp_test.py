@@ -14,6 +14,7 @@ from mcp.server.mcpserver import MCPServer
 from agentboard.config import Settings
 from agentboard.services.api_diagnose import resolve_project
 from agentboard.services.browser import BrowserManager
+from agentboard.services.knowledge import KnowledgeStore
 from agentboard.services.test_cases import TestCaseStore
 from agentboard.services.test_runner import TestCaseRunner
 
@@ -22,19 +23,22 @@ log = logging.getLogger("agentboard.mcp_test")
 _settings: Settings | None = None
 _store: TestCaseStore | None = None
 _browser: BrowserManager | None = None
+_knowledge: KnowledgeStore | None = None
 _runner: TestCaseRunner | None = None
 
 
 def _services() -> tuple[Settings, TestCaseStore, TestCaseRunner]:
-    global _settings, _store, _browser, _runner
+    global _settings, _store, _browser, _knowledge, _runner
     if _settings is None:
         _settings = Settings()
     if _store is None:
         _store = TestCaseStore(_settings)
     if _browser is None:
         _browser = BrowserManager(_settings)
+    if _knowledge is None:
+        _knowledge = KnowledgeStore(_settings)
     if _runner is None:
-        _runner = TestCaseRunner(_settings, _browser, _store)
+        _runner = TestCaseRunner(_settings, _browser, _store, _knowledge)
     return _settings, _store, _runner
 
 
@@ -143,11 +147,14 @@ def build_server() -> MCPServer:
             current = store.get_run(runId) or current
         return current
 
-    @server.tool(description="停止当前测试执行。")
-    async def test_stop_run() -> dict[str, Any]:
+    @server.tool(description="停止当前测试执行；可指定 runId，避免误停其他执行。")
+    async def test_stop_run(runId: str | None = None) -> dict[str, Any]:
         _, _, runner = _services()
-        run = await runner.stop()
-        return {"stopped": run is not None, "run": run}
+        run = await runner.stop(runId)
+        return {
+            "stopped": bool(run and run.get("status") == "cancelled"),
+            "run": run,
+        }
 
     return server
 

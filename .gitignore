@@ -11,3 +11,4 @@ __pycache__/
 dist-client/
 build-client/
 packaging/*.spec
+!packaging/client.spec

@@ -135,9 +135,14 @@ def build_server() -> MCPServer:
     def kb_sources(projectId: str | None = None) -> dict[str, Any]:
         _, knowledge, _ = _stores()
         project_id = _project_id(projectId)
+        collections = [
+            item
+            for item in knowledge.list_collections()
+            if item.get("projectId") == project_id
+        ]
         return {
             "projectId": project_id,
-            "collections": knowledge.list_collections(),
+            "collections": collections,
             "stats": knowledge.stats(project_id),
         }
 

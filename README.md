@@ -73,6 +73,9 @@ dist-client\AgentBoard\AgentBoard.exe
 
 - 整个 `dist-client\AgentBoard\` 目录一起拷贝，不要只拷 exe；
 - 双击 exe 启动，不需要 Python / Node / 源码目录；
+- `AgentBoard.exe` 是桌面窗口，`AgentBoardCLI.exe` 是内置的 CLI / MCP 控制台程序；MCP 包装器在 `scripts\` 下；
+- `AgentBoardCLI.exe` 由客户端、包装器和 OpenCode 插件自动调用，**不要手动双击**；直接启动桌面应用请用 `AgentBoard.exe`；
+- MCP 由内置 `AgentBoardCLI.exe` 提供，不再依赖 `backend\.venv`；同时仍需本机安装 `opencode` CLI；
 - 默认使用已有的 `D:\AgentBoardData`，也可设置 `AGENTBOARD_HOME`；
 - 构建包含 Playwright + RapidOCR，目录约 400MB；
 - 代码更新后重新运行一次 `build-client.ps1`；日常使用只需运行 exe；
@@ -96,9 +99,10 @@ dist-client\AgentBoard\AgentBoard.exe
 | 知识库 | 已实现 | 执行经验、错误签名、备注、FTS5 检索、接口索引 |
 | 截图排障 | 已实现 | OpenCode 插件自动 OCR / 反查 / 保存；`api-doctor` Agent |
 | MCP | 已实现 | `ab-kb` / `ab-test` / `ab-impact` / `ab-checks` / `ab-browser` |
-| 历史 | 已实现 | 备份列表、一键回滚 |
+| 历史 | 已实现 | Agent / Skill / Command / 同步导入 / 删除 Skill 的备份列表与一键回滚 |
 | 环境体检 | 已实现 | OpenCode、配置目录、项目目录、Node / pnpm、Playwright |
-| 运行闭环 / 市场 / Packs | 规划 | 见后续规划 |
+| 运行闭环 | 部分实现 | 同用例通过时自动验证并标记错误签名 fixed；跨用例 / 页面级验证待补 |
+| 市场 / Packs | 规划 | 见后续规划 |
 
 ---
 
@@ -583,7 +587,7 @@ AgentBoard/
 │  │  │  ├─ ocr.py / ocr_worker.py
 │  │  │  └─ frontmatter.py
 │  │  └─ assets/agentboard.ico
-│  ├─ tests/                    # pytest（80 个）
+│  ├─ tests/                    # pytest（105 个）
 │  └─ pyproject.toml
 ├─ frontend/
 │  └─ src/                      # React 19 + Vite 8 + antd 6 + Tailwind 3
@@ -607,8 +611,11 @@ AgentBoard/
 独立客户端输出：
 
 ```text
-dist-client\AgentBoard\AgentBoard.exe
-dist-client\AgentBoard\_internal\   # 前端静态文件、依赖、OCR 模型
+dist-client\AgentBoard\AgentBoard.exe      # 桌面窗口
+dist-client\AgentBoard\AgentBoardCLI.exe   # CLI / MCP stdio 控制台
+dist-client\AgentBoard\scripts\            # MCP / api-diagnose 包装器
+dist-client\AgentBoard\integrations\       # api-doctor OpenCode 插件
+dist-client\AgentBoard\_internal\          # 前端静态文件、依赖、OCR 模型
 ```
 
 数据目录：
@@ -659,7 +666,7 @@ backend\.venv\Scripts\python.exe -m pytest -q
 pnpm --dir frontend build
 ```
 
-当前：**80 passed**，前端 `tsc -b && vite build` 通过。
+当前：**105 passed**，前端 `tsc -b && vite build` 通过。
 
 测试覆盖：
 
@@ -698,7 +705,7 @@ pnpm --dir frontend build
 | 知识库 | 向量 / hybrid 检索、jieba、评测集、文档 / 源码入库 |
 | Agent 绑定 | Agent 级知识库绑定 UI、工具级权限建议 |
 | 接口索引 | 增量扫描（mtime + hash）、动态路由、更多框架 adapter |
-| 运行闭环 | 失败 → 通过自动验证、错误签名自动标记 fixed |
+| 运行闭环 | 同用例失败 → 通过时自动验证并标记 fixed（已实现）；跨用例 / 页面级验证、自动重跑待补 |
 | 工程化 | Pack 导入导出、模型配置、MCP 管理界面、市场搜索、Dev Cockpit、影响图 |
 
 ---

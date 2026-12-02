@@ -42,6 +42,16 @@ def impact_page(
     return ImpactService(settings).page(pageFile, projectId, limit=limit)
 
 
+@router.get("/service")
+def impact_service(
+    service: str = Query(min_length=1, max_length=2000),
+    projectId: str | None = Query(default=None),
+    limit: int = Query(default=200, ge=1, le=500),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    return ImpactService(settings).service(service, projectId, limit=limit)
+
+
 @router.get("/search")
 def impact_search(
     query: str = Query(min_length=1, max_length=2000),

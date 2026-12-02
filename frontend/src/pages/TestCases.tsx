@@ -24,6 +24,7 @@ import {
   DeleteOutlined,
   EditOutlined,
   ExperimentOutlined,
+  HistoryOutlined,
   PlusOutlined,
   PlayCircleOutlined,
   ReloadOutlined,
@@ -41,6 +42,7 @@ import type {
   TestCaseSummary,
   TestRun,
   TestRunStatus,
+  TestRunSummary,
 } from '../types';
 import PageHeader from '../components/PageHeader';
 import { useGenerationJob } from '../hooks/useGenerationJob';
@@ -216,6 +218,10 @@ export default function TestCases({
   const [checkingPreset, setCheckingPreset] = useState<string | null>(null);
   const [batchRunning, setBatchRunning] = useState(false);
   const [batchResults, setBatchResults] = useState<BatchResult[]>([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyCase, setHistoryCase] = useState<TestCaseSummary | null>(null);
+  const [historyRuns, setHistoryRuns] = useState<TestRunSummary[]>([]);
 
   const projectNames = useMemo(() => {
     const map = new Map<string, string>();
@@ -317,6 +323,9 @@ export default function TestCases({
       projectId: draft.projectId || defaultProjectId(),
       name: draft.name,
       url: draft.url,
+      username: draft.username ?? '',
+      password: draft.password ?? '',
+      description: draft.description ?? '',
       steps: STEP_TEMPLATE,
     });
     onDraftConsumed?.();
@@ -483,6 +492,43 @@ export default function TestCases({
       message.error((err as Error).message);
     } finally {
       setStopping(false);
+    }
+  };
+
+  const loadHistory = async (record: TestCaseSummary) => {
+    setHistoryLoading(true);
+    try {
+      const data = await api<{ runs: TestRunSummary[] }>(
+        `/test-cases/${record.id}/runs?limit=50`,
+      );
+      setHistoryRuns(data.runs);
+    } catch (err) {
+      message.error((err as Error).message);
+      setHistoryRuns([]);
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
+  const openHistory = (record: TestCaseSummary) => {
+    setHistoryCase(record);
+    setHistoryOpen(true);
+    setHistoryRuns([]);
+    void loadHistory(record);
+  };
+
+  const openHistoryRun = async (summary: TestRunSummary) => {
+    setHistoryOpen(false);
+    setRunOpen(true);
+    setRun(null);
+    try {
+      const data = await api<TestRun>(`/test-cases/runs/${summary.id}`);
+      setRun(data);
+      setRunningCaseId(data.status === 'running' ? data.caseId : null);
+    } catch (err) {
+      setRunOpen(false);
+      setRunningCaseId(null);
+      message.error((err as Error).message);
     }
   };
 
@@ -716,6 +762,14 @@ export default function TestCases({
           >
             立即执行
           </Button>
+          <Tooltip title="执行历史">
+            <Button
+              size="small"
+              type="text"
+              icon={<HistoryOutlined />}
+              onClick={() => openHistory(record)}
+            />
+          </Tooltip>
           <Tooltip title="编辑">
             <Button
               size="small"
@@ -735,6 +789,60 @@ export default function TestCases({
             <Button size="small" type="text" danger icon={<DeleteOutlined />} />
           </Popconfirm>
         </Space>
+      ),
+    },
+  ];
+
+  const historyColumns: ColumnsType<TestRunSummary> = [
+    {
+      title: '状态',
+      dataIndex: 'status',
+      width: 90,
+      render: (value: TestRunStatus) => (
+        <Tag variant="filled" color={RUN_STATUS_COLOR[value]} className="!m-0">
+          {RUN_STATUS_LABEL[value]}
+        </Tag>
+      ),
+    },
+    {
+      title: '开始',
+      dataIndex: 'startedAt',
+      width: 165,
+      render: (value: string) => (
+        <span className="ab-code whitespace-nowrap text-[11px] text-muted">
+          {formatTime(value)}
+        </span>
+      ),
+    },
+    {
+      title: '耗时',
+      dataIndex: 'durationMs',
+      width: 90,
+      render: (value: number | null) => (
+        <span className="ab-code text-[11px] text-muted">{formatDuration(value)}</span>
+      ),
+    },
+    {
+      title: '结果',
+      key: 'result',
+      render: (_value, record) => (
+        <span
+          className="block truncate text-[11px] text-muted"
+          title={record.error || record.pageUrl || record.id}
+        >
+          {record.error || record.pageUrl || '—'}
+        </span>
+      ),
+    },
+    {
+      title: '',
+      key: 'open',
+      width: 72,
+      align: 'right',
+      render: (_value, record) => (
+        <Button size="small" type="link" onClick={() => void openHistoryRun(record)}>
+          查看
+        </Button>
       ),
     },
   ];
@@ -1463,6 +1571,53 @@ export default function TestCases({
           {refinePreview.steps}
         </pre>
       </Modal>
+
+      <Drawer
+        title={historyCase ? `执行历史 · ${historyCase.name}` : '执行历史'}
+        open={historyOpen}
+        onClose={() => setHistoryOpen(false)}
+        width={820}
+        extra={
+          <Button
+            size="small"
+            icon={<ReloadOutlined />}
+            loading={historyLoading}
+            disabled={!historyCase}
+            onClick={() => {
+              if (historyCase) void loadHistory(historyCase);
+            }}
+          >
+            刷新
+          </Button>
+        }
+      >
+        {historyLoading ? (
+          <div className="flex items-center gap-3 py-10 text-muted">
+            <Spin size="small" />
+            <span className="text-[12px]">正在读取执行历史…</span>
+          </div>
+        ) : historyRuns.length === 0 ? (
+          <Empty
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description={
+              <span className="text-[12px] text-muted">
+                这个用例还没有执行记录。点「立即执行」跑一次，记录会自动保存。
+              </span>
+            }
+          />
+        ) : (
+          <Table<TestRunSummary>
+            rowKey="id"
+            dataSource={historyRuns}
+            columns={historyColumns}
+            pagination={false}
+            size="middle"
+            onRow={(record) => ({
+              onDoubleClick: () => void openHistoryRun(record),
+            })}
+          />
+        )}
+      </Drawer>
     </div>
   );
 }

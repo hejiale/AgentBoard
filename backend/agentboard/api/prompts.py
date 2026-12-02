@@ -100,12 +100,20 @@ def update_prompt(
     store: PromptStore = Depends(get_prompts),
     opencode: OpenCodeService = Depends(get_opencode),
 ) -> dict[str, Any]:
+    entry = store.get(entry_id)
+    if entry is None:
+        raise ValueError("Prompt 不存在")
+    previous = store.snapshot(entry_id)
     entry = store.update(entry_id, payload.model_dump())
     apply_result = None
     try:
         apply_result = _apply_command(opencode, entry)
     except Exception:
         log.exception("apply command failed for %s", entry_id)
+        try:
+            store.restore_snapshot(previous)
+        except Exception:  # noqa: BLE001 - keep the apply error as the response
+            log.exception("prompt DB rollback failed for %s", entry_id)
         raise
     return {
         "ok": True,
@@ -149,12 +157,17 @@ def restore_version(
     store: PromptStore = Depends(get_prompts),
     opencode: OpenCodeService = Depends(get_opencode),
 ) -> dict[str, Any]:
+    previous = store.snapshot(entry_id)
     entry = store.restore(entry_id, version_id)
     apply_result = None
     try:
         apply_result = _apply_command(opencode, entry)
     except Exception:
         log.exception("apply restored command failed for %s", entry_id)
+        try:
+            store.restore_snapshot(previous)
+        except Exception:  # noqa: BLE001 - keep the apply error as the response
+            log.exception("prompt DB rollback failed for %s", entry_id)
         raise
     return {
         "ok": True,

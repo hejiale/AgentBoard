@@ -66,11 +66,21 @@ class TestCaseRunner:
     ) -> list[dict[str, Any]]:
         return self.store.list_runs(case_id, project_id, limit)
 
-    async def stop(self) -> dict[str, Any] | None:
+    async def stop(self, run_id: str | None = None) -> dict[str, Any] | None:
         task = self._task
-        run_id = self._active_run_id
+        active_run_id = self._active_run_id
+        if run_id:
+            record = self.store.get_run(run_id)
+            if record is None:
+                raise ValueError("执行记录不存在")
+            if active_run_id and active_run_id != run_id:
+                if record.get("status") == "running":
+                    raise ValueError("该执行记录不是当前正在运行的任务")
+                return record
+        else:
+            record = self.store.get_run(active_run_id) if active_run_id else None
         if task is None or task.done():
-            return self.store.get_run(run_id) if run_id else None
+            return record
         task.cancel()
         try:
             await task
@@ -78,7 +88,7 @@ class TestCaseRunner:
             pass
         except Exception:  # noqa: BLE001
             pass
-        return self.store.get_run(run_id) if run_id else None
+        return self.store.get_run(run_id or active_run_id) if (run_id or active_run_id) else None
 
     async def shutdown(self) -> None:
         await self.stop()
@@ -169,6 +179,9 @@ class TestCaseRunner:
             return
         try:
             self.knowledge.index_run(run_id)
+            run = self.store.get_run(run_id)
+            if run and run.get("status") == "passed":
+                self.knowledge.auto_verify_case(str(run.get("caseId") or ""), run_id)
         except Exception as exc:  # noqa: BLE001 - KB indexing must not break a test run
             log.warning("knowledge index failed for %s: %s", run_id, exc)
 

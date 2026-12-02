@@ -167,6 +167,7 @@ def apply_project_sync(
     preview = preview_project_sync(project_path, store_root)
     counts = {"new": 0, "modified": 0, "deleted": 0, "skipped": 0}
     applied: list[dict[str, Any]] = []
+    restore_files: list[dict[str, Any]] = []
     for change in preview["changes"]:
         kind = change["kind"]
         name = change["name"]
@@ -185,6 +186,9 @@ def apply_project_sync(
                 continue
             backup = backup_root / "previous" / kind / name
             _backup_path(backup, target)
+            restore_files.append(
+                {"path": str(target), "existed": True, "snapshot": str(backup)}
+            )
             if target.is_dir():
                 shutil.rmtree(target, ignore_errors=True)
             elif target.exists():
@@ -196,14 +200,27 @@ def apply_project_sync(
             continue
         backup_source = backup_root / kind / name
         _backup_path(backup_source, source)
-        if target.exists():
+        target_existed = target.exists()
+        if target_existed:
             _backup_path(backup_root / "previous" / kind / name, target)
+        restore_files.append(
+            {
+                "path": str(target),
+                "existed": target_existed,
+                "snapshot": (
+                    str(backup_root / "previous" / kind / name)
+                    if target_existed
+                    else None
+                ),
+            }
+        )
         _copy_path(source, target)
         counts["new" if status == "new" else "modified"] += 1
         applied.append(change)
     return {
         "counts": counts,
         "changes": applied,
+        "restoreFiles": restore_files,
         "preview": preview_project_sync(project_path, store_root),
         "backupDir": str(backup_root),
     }

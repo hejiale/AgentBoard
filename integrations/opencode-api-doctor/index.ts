@@ -33,6 +33,7 @@ function resolveHome(): string {
 }
 
 const PYTHON = resolvePython()
+const CLI = join(REPO_ROOT, "AgentBoardCLI.exe")
 const HOME = resolveHome()
 const LOG = join(HOME, "logs", "opencode-api-doctor.log")
 const MIN_FINAL_CHARS = 80
@@ -95,12 +96,24 @@ async function materializeImage(file: PromptFile): Promise<string | undefined> {
   return undefined
 }
 
+async function runAgentboard(args: string[], cwd: string, timeout: number, maxBuffer: number) {
+  const command = existsSync(CLI) ? CLI : PYTHON
+  const commandArgs = existsSync(CLI) ? args : ["-m", "agentboard", ...args]
+  return execFileAsync(command, commandArgs, {
+    cwd,
+    env: { ...process.env, AGENTBOARD_HOME: HOME },
+    windowsHide: true,
+    timeout,
+    maxBuffer,
+  })
+}
+
 async function diagnose(input: {
   imagePath?: string
   text: string
   directory: string
 }): Promise<any | undefined> {
-  const args = ["-m", "agentboard", "api-diagnose"]
+  const args = ["api-diagnose"]
   if (input.imagePath) {
     args.push(input.imagePath)
   } else {
@@ -108,13 +121,12 @@ async function diagnose(input: {
   }
   args.push("--save", "--json")
   try {
-    const { stdout } = await execFileAsync(PYTHON, args, {
-      cwd: input.directory,
-      env: { ...process.env, AGENTBOARD_HOME: HOME },
-      windowsHide: true,
-      timeout: 120_000,
-      maxBuffer: 30 * 1024 * 1024,
-    })
+    const { stdout } = await runAgentboard(
+      args,
+      input.directory,
+      120_000,
+      30 * 1024 * 1024,
+    )
     return JSON.parse(stdout)
   } catch (error) {
     await log(`diagnose failed: ${String(error)}`)
@@ -222,8 +234,6 @@ async function saveFinalNote(input: {
   await writeFile(file, markdown, "utf8")
 
   const args = [
-    "-m",
-    "agentboard",
     "save-note",
     "--file",
     file,
@@ -236,13 +246,12 @@ async function saveFinalNote(input: {
   if (input.runId) args.push("--run-id", input.runId)
 
   try {
-    const { stdout } = await execFileAsync(PYTHON, args, {
-      cwd: input.directory,
-      env: { ...process.env, AGENTBOARD_HOME: HOME },
-      windowsHide: true,
-      timeout: 60_000,
-      maxBuffer: 10 * 1024 * 1024,
-    })
+    const { stdout } = await runAgentboard(
+      args,
+      input.directory,
+      60_000,
+      10 * 1024 * 1024,
+    )
     return JSON.parse(stdout)
   } catch (error) {
     await log(`save final note failed: ${String(error)}`)

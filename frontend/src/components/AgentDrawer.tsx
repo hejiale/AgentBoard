@@ -589,24 +589,29 @@ export default function AgentDrawer({
                   />
                 </Form.Item>
 
-                {/* 暂不展示，但保留已有值，避免编辑旧 Agent 时静默清空。 */}
-                <Form.Item name="model" hidden>
-                  <Input />
-                </Form.Item>
-                <Form.Item name="steps" hidden>
-                  <InputNumber min={1} max={200} />
-                </Form.Item>
-                <Form.Item name="color" hidden>
-                  <Input />
-                </Form.Item>
-                <Form.Item name="hidden" hidden>
-                  <Select
-                    options={[
-                      { value: false, label: '正常显示' },
-                      { value: true, label: 'hidden · 不在列表展示' },
-                    ]}
-                  />
-                </Form.Item>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Form.Item
+                    label="模型"
+                    name="model"
+                    extra="可选，格式 provider/model 或 provider/model#variant"
+                  >
+                    <Input placeholder="例如 anthropic/claude-sonnet-4" />
+                  </Form.Item>
+                  <Form.Item label="最大步骤数" name="steps">
+                    <InputNumber min={1} max={200} className="!w-full" />
+                  </Form.Item>
+                  <Form.Item label="颜色" name="color" extra="可选，#rrggbb">
+                    <Input placeholder="#2c7a63" />
+                  </Form.Item>
+                  <Form.Item label="列表可见性" name="hidden">
+                    <Select
+                      options={[
+                        { value: false, label: '正常显示' },
+                        { value: true, label: 'hidden · 不在列表展示' },
+                      ]}
+                    />
+                  </Form.Item>
+                </div>
 
                 <Form.Item label="权限规则" className="!mb-2">
                   <div className="mb-1 text-[11px] text-muted">

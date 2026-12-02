@@ -1,3 +1,4 @@
+import sqlite3
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -242,6 +243,107 @@ def test_knowledge_sync_is_idempotent(tmp_path: Path):
         if item["kind"] == "console" and item["level"] == "warning"
     )
     assert warning["occurrences"] == 3
+
+
+def test_annotation_accepts_run_citation_and_document_chunk_count(tmp_path: Path):
+    app, settings, client = _app(tmp_path)
+    case_id = _case(client, settings)
+    run_id = _run(app, settings, case_id)
+    synced = client.post("/api/kb/sync", json={"projectId": settings.active_project_id})
+    assert synced.status_code == 200, synced.text
+
+    note = client.post(
+        "/api/kb/annotations",
+        json={
+            "runId": f"run:{run_id}#step-1",
+            "kind": "root_cause",
+            "content": "引用格式也应当被接受。",
+        },
+    )
+    assert note.status_code == 200, note.text
+    assert note.json()["annotation"]["runId"] == run_id
+    notes = client.get("/api/kb/annotations", params={"runId": run_id}).json()
+    assert notes["count"] == 1
+
+    document = client.get(f"/api/kb/documents/run:{run_id}").json()["document"]
+    assert document["chunkCount"] == len(document["chunks"])
+    assert document["chunkCount"] > 0
+
+
+def test_knowledge_auto_verifies_and_reopens_signatures(tmp_path: Path):
+    app, settings, client = _app(tmp_path)
+    case_id = _case(client, settings)
+    knowledge = app.state.knowledge
+    store = app.state.test_cases
+
+    failed_id = _run(app, settings, case_id)
+    connection = sqlite3.connect(settings.db_path)
+    connection.execute(
+        "UPDATE test_runs SET started_at = '2020-01-01T00:00:00' WHERE id = ?",
+        (failed_id,),
+    )
+    connection.commit()
+    connection.close()
+    knowledge.index_run(failed_id)
+    open_errors = client.get(
+        "/api/kb/errors", params={"projectId": settings.active_project_id}
+    ).json()["errors"]
+    assert any(item["status"] == "open" for item in open_errors)
+
+    passed = store.create_run(case_id, settings.active_project_id)
+    passed_id = passed["id"]
+    store.add_run_step(
+        passed_id,
+        step_index=1,
+        action="goto",
+        raw="goto /apps",
+        status="passed",
+        duration_ms=100,
+    )
+    store.finish_run(passed_id, status="passed", duration_ms=100)
+    knowledge.index_run(passed_id)
+    assert knowledge.auto_verify_case(case_id, passed_id) >= 1
+
+    fixed = client.get(
+        "/api/kb/errors", params={"projectId": settings.active_project_id}
+    ).json()["errors"]
+    verified = [item for item in fixed if item["status"] == "fixed"]
+    assert verified
+    assert any(item["verifiedRunId"] == passed_id for item in verified)
+
+    # A newer failure with the same signature reopens the fixed error.
+    failed_again = store.create_run(case_id, settings.active_project_id)
+    again_id = failed_again["id"]
+    store.add_run_step(
+        again_id,
+        step_index=1,
+        action="assert",
+        raw="assert text=创建应用成功",
+        status="failed",
+        duration_ms=5000,
+        error="Locator.wait_for: Timeout 5000ms exceeded.",
+    )
+    store.finish_run(
+        again_id,
+        status="failed",
+        duration_ms=5000,
+        error="第 1 步失败：Locator.wait_for: Timeout 5000ms exceeded.",
+    )
+    connection = sqlite3.connect(settings.db_path)
+    connection.execute(
+        "UPDATE test_runs SET started_at = '2030-01-01T00:00:00' WHERE id = ?",
+        (again_id,),
+    )
+    connection.commit()
+    connection.close()
+    knowledge.index_run(again_id)
+    reopened = client.get(
+        "/api/kb/errors", params={"projectId": settings.active_project_id}
+    ).json()["errors"]
+    assert any(
+        item["status"] == "open" and item["verifiedRunId"] is None
+        for item in reopened
+    )
 
 
 def test_knowledge_short_query_uses_like(tmp_path: Path):

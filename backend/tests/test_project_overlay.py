@@ -182,3 +182,86 @@ def test_new_project_agent_is_written_to_store_not_project(tmp_path: Path):
     assert store_file.exists()
     assert not (project / ".opencode" / "agents" / "new-project-agent.md").exists()
     assert (settings.home / "opencode" / "agents" / "new-project-agent.md").exists()
+
+
+def test_settings_config_dir_change_moves_overlay(tmp_path: Path, monkeypatch):
+    client, settings, opencode, projects = _setup(tmp_path)
+    project_id = projects[0]["id"]
+    store_agent = settings.home / "projects" / project_id / "agents" / "demo.md"
+    store_agent.parent.mkdir(parents=True, exist_ok=True)
+    store_agent.write_text(
+        "---\ndescription: demo\n---\n\nBODY\n", encoding="utf-8"
+    )
+    opencode.activate_project(project_id, adopt=False)
+    old_global = settings.home / "opencode" / "agents" / "demo.md"
+    assert old_global.exists()
+
+    monkeypatch.setattr(
+        "agentboard.services.opencode.run_cli",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("no cli")),
+    )
+    new_dir = tmp_path / "new-opencode"
+    new_dir.mkdir()
+
+    response = client.put(
+        "/api/settings", json={"opencodeConfigDir": str(new_dir.resolve())}
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["settings"]["opencodeConfigDir"] == str(new_dir.resolve())
+    assert not old_global.exists()
+    assert (new_dir / "agents" / "demo.md").exists()
+
+
+def test_overlay_backup_is_listed_and_restored_when_orphaned(tmp_path: Path):
+    client, settings, opencode, _ = _setup(tmp_path)
+    backup = (
+        settings.home
+        / "overlay-backups"
+        / "20260101-000000-000000"
+        / "agents"
+        / "orphan.md"
+    )
+    backup.parent.mkdir(parents=True)
+    backup.write_text("ORPHAN BODY\n", encoding="utf-8")
+
+    listed = client.get("/api/history/overlay")
+    assert listed.status_code == 200, listed.text
+    items = listed.json()["items"]
+    assert len(items) == 1
+    assert items[0]["rel"] == "orphan.md"
+
+    restored = client.post(f"/api/history/overlay/{items[0]['id']}/restore")
+    assert restored.status_code == 200, restored.text
+    target = settings.home / "opencode" / "agents" / "orphan.md"
+    assert target.read_text(encoding="utf-8") == "ORPHAN BODY\n"
+
+
+def test_history_rollback_reapplies_active_project_overlay(tmp_path: Path):
+    client, settings, opencode, projects = _setup(tmp_path)
+    project_id = projects[0]["id"]
+
+    store_agent = settings.home / "projects" / project_id / "agents" / "demo.md"
+    store_agent.parent.mkdir(parents=True, exist_ok=True)
+    store_agent.write_text(
+        "---\ndescription: demo\n---\n\nOLD BODY\n", encoding="utf-8"
+    )
+    opencode.activate_project(project_id, adopt=False)
+
+    global_agent = settings.home / "opencode" / "agents" / "demo.md"
+    assert "OLD BODY" in global_agent.read_text(encoding="utf-8")
+
+    backup = client.app.state.backups.snapshot(
+        [store_agent], "save-agent", f"{project_id}:demo"
+    )
+    store_agent.write_text(
+        "---\ndescription: demo\n---\n\nNEW BODY\n", encoding="utf-8"
+    )
+    opencode.activate_project(project_id, adopt=False)
+    assert "NEW BODY" in global_agent.read_text(encoding="utf-8")
+
+    response = client.post(f"/api/history/{backup['id']}/rollback")
+
+    assert response.status_code == 200, response.text
+    assert "OLD BODY" in store_agent.read_text(encoding="utf-8")
+    assert "OLD BODY" in global_agent.read_text(encoding="utf-8")

@@ -24,6 +24,7 @@ export default function SettingsDrawer({ open, onClose, onSaved }: Props) {
         setData(result);
         form.setFieldsValue({
           opencodeConfigDir: result.settings.opencodeConfigDir,
+          browserPort: result.settings.browser.port ?? 9333,
           viewportWidth: result.settings.browser.viewport?.width ?? 1280,
           viewportHeight: result.settings.browser.viewport?.height ?? 800,
         });
@@ -38,6 +39,7 @@ export default function SettingsDrawer({ open, onClose, onSaved }: Props) {
     try {
       const result = await putJson<{ warnings: string[] }>('/settings', {
         opencodeConfigDir: values.opencodeConfigDir ?? '',
+        browserPort: values.browserPort,
         viewportWidth: values.viewportWidth,
         viewportHeight: values.viewportHeight,
       });
@@ -108,6 +110,14 @@ export default function SettingsDrawer({ open, onClose, onSaved }: Props) {
             独立 profile + CDP，不读取你日常浏览器的登录态。
           </div>
         </div>
+
+        <Form.Item
+          label="CDP 端口"
+          name="browserPort"
+          extra="修改后需要重启 AgentBoard 和调试浏览器才会生效"
+        >
+          <InputNumber min={1024} max={65535} className="!w-[160px]" />
+        </Form.Item>
 
         <Space size={16} className="w-full">
           <Form.Item label="默认视口宽" name="viewportWidth" className="!mb-4">

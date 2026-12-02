@@ -7,6 +7,7 @@ from fastapi import Request
 from agentboard.config import Settings
 from agentboard.services.backup import BackupStore
 from agentboard.services.browser import BrowserManager
+from agentboard.services.checks import CheckService
 from agentboard.services.generation_jobs import GenerationJobStore
 from agentboard.services.knowledge import KnowledgeStore
 from agentboard.services.opencode import OpenCodeService
@@ -54,3 +55,7 @@ def get_prompts(request: Request) -> PromptStore:
 
 def get_test_case_runner(request: Request) -> TestCaseRunner:
     return request.app.state.test_case_runner
+
+
+def get_checks(request: Request) -> CheckService:
+    return request.app.state.checks

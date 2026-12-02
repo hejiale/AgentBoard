@@ -340,7 +340,11 @@ export default function Doctor() {
                   <div className="text-[11px] leading-6">
                     当前需要在终端执行
                     <span className="ab-code mx-1">opencode mcp add</span>
-                    ；按钮只复制第一条命令，其余服务替换名称和脚本即可。独立客户端仍需保留源码目录才能使用 MCP。
+                    ；按钮只复制第一条命令，其余服务替换名称和脚本即可。独立客户端已内置
+                    <span className="ab-code mx-1">scripts</span>
+                    和
+                    <span className="ab-code mx-1">AgentBoardCLI.exe</span>
+                    ，仍需本机安装 opencode CLI。
                   </div>
                 }
               />

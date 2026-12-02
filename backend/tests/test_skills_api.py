@@ -162,6 +162,11 @@ def test_delete_project_and_global_skill(tmp_path: Path):
     assert removed_global.status_code == 200, removed_global.text
     assert not (settings.home / "opencode" / "skills" / "global-skill").exists()
     assert Path(removed_global.json()["backup"]).is_dir()
+    backup_id = removed_global.json()["backupId"]
+    restored = client.post(f"/api/history/{backup_id}/rollback")
+    assert restored.status_code == 200, restored.text
+    restored_skill = settings.home / "opencode" / "skills" / "global-skill" / "SKILL.md"
+    assert restored_skill.is_file()
 
 
 def test_edit_skill_global_and_project(tmp_path: Path):

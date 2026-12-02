@@ -116,7 +116,7 @@ async def stop_run(
 ) -> dict[str, Any] | None:
     if not SAFE_RUN_RE.match(run_id):
         raise ValueError("非法的执行记录 ID")
-    return await runner.stop()
+    return await runner.stop(run_id)
 
 
 @router.get("/runs/{run_id}/artifacts/{name}")

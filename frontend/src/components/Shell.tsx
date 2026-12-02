@@ -288,33 +288,27 @@ export default function Shell({ session, onSessionRefresh }: Props) {
           </div>
           <div className="flex items-center gap-3">
             {session.projects.length > 0 ? (
-              <Tooltip title={session.activeProjectPath || '未选择当前项目'}>
-                <Select
-                  size="small"
-                  value={session.activeProjectId || undefined}
-                  placeholder="选择当前项目"
-                  className="min-w-[180px]"
-                  style={{ width: 210 }}
-                  loading={switching}
-                  onChange={switchProject}
-                  optionFilterProp="label"
-                  showSearch
-                  options={session.projects.map((project) => ({
-                    value: project.id,
-                    label: project.name,
-                  }))}
-                />
-              </Tooltip>
+              <Select
+                size="small"
+                value={session.activeProjectId || undefined}
+                placeholder="选择当前项目"
+                className="min-w-[180px]"
+                style={{ width: 210 }}
+                loading={switching}
+                onChange={switchProject}
+                optionFilterProp="label"
+                showSearch
+                options={session.projects.map((project) => ({
+                  value: project.id,
+                  label: project.name,
+                }))}
+              />
             ) : (
               <Button size="small" onClick={() => go('projects')}>
                 添加项目
               </Button>
             )}
-            <span className="flex items-center gap-1.5 rounded-full border border-line bg-white/60 px-2.5 py-1 text-[10px] text-muted">
-              <span className="h-1.5 w-1.5 rounded-full bg-accent" />
-              LOCAL · {session.browserPort}
-            </span>
-            <Tooltip title="重新读取 OpenCode 配置">
+            <Tooltip title="刷新应用">
               <Button
                 size="small"
                 icon={<ReloadOutlined />}

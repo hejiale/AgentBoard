@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import Any, Iterator
 
 from agentboard.config import Settings
+from agentboard.services.frontmatter import split_frontmatter
 
 COMMAND_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._/-]*$")
 VARIABLE_RE = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
@@ -278,6 +279,154 @@ class PromptStore:
             )
         if cursor.rowcount == 0:
             raise ValueError("Prompt 不存在")
+
+    def snapshot(self, entry_id: str) -> dict[str, Any]:
+        """Capture a row plus its latest version id for compensating rollback."""
+        with self._lock, self._db() as connection:
+            row = connection.execute(
+                "SELECT * FROM prompt_entries WHERE id = ?", (entry_id,)
+            ).fetchone()
+            if row is None:
+                raise ValueError("Prompt 不存在")
+            last_version = connection.execute(
+                "SELECT COALESCE(MAX(id), 0) FROM prompt_versions WHERE entry_id = ?",
+                (entry_id,),
+            ).fetchone()[0]
+        return {"entry": dict(row), "lastVersionId": int(last_version)}
+
+    def restore_snapshot(self, snapshot: dict[str, Any]) -> None:
+        """Restore a snapshot after a failed file apply (DB compensation)."""
+        entry = snapshot.get("entry") or {}
+        entry_id = str(entry.get("id") or "")
+        if not entry_id:
+            raise ValueError("Prompt 快照无效")
+        last_version = int(snapshot.get("lastVersionId") or 0)
+        with self._lock, self._db() as connection:
+            connection.execute(
+                """
+                UPDATE prompt_entries SET
+                    project_id = ?, scope = ?, kind = ?, command_id = ?,
+                    title = ?, description = ?, body = ?, tags = ?,
+                    variables = ?, meta_json = ?, created_at = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    entry.get("project_id", ""),
+                    entry.get("scope", "global"),
+                    entry.get("kind", "snippet"),
+                    entry.get("command_id", ""),
+                    entry.get("title", ""),
+                    entry.get("description", ""),
+                    entry.get("body", ""),
+                    entry.get("tags", ""),
+                    entry.get("variables", "[]"),
+                    entry.get("meta_json", "{}"),
+                    entry.get("created_at", _now()),
+                    entry.get("updated_at", _now()),
+                    entry_id,
+                ),
+            )
+            connection.execute(
+                "DELETE FROM prompt_versions WHERE entry_id = ? AND id > ?",
+                (entry_id, last_version),
+            )
+
+    def reconcile_command_file(
+        self,
+        scope: str,
+        project_id: str | None,
+        command_id: str,
+        markdown: str,
+    ) -> str:
+        """Re-import a command file after a history rollback."""
+        meta, body, _ = split_frontmatter(markdown)
+        body = body.strip()
+        if not body:
+            return "skipped"
+        project_id = self._validate_project_scope(scope, project_id)
+        description = str(meta.get("description") or "").strip()
+        command_meta = {
+            "agent": str(meta.get("agent") or "").strip(),
+            "model": str(meta.get("model") or "").strip(),
+            "subagent": bool(meta.get("subagent")),
+        }
+        with self._lock, self._db() as connection:
+            row = connection.execute(
+                """
+                SELECT id FROM prompt_entries
+                WHERE kind = 'command' AND scope = ? AND project_id = ?
+                  AND command_id = ?
+                """,
+                (scope, project_id, command_id),
+            ).fetchone()
+        if row is None:
+            self.create(
+                {
+                    "scope": scope,
+                    "projectId": project_id,
+                    "kind": "command",
+                    "commandId": command_id,
+                    "title": command_id,
+                    "description": description,
+                    "body": body,
+                    "tags": "",
+                    "meta": command_meta,
+                }
+            )
+            return "created"
+        existing = self.get(str(row["id"]))
+        if existing is None:
+            return "missing"
+        if (
+            existing.get("body") == body
+            and existing.get("description") == description
+            and existing.get("meta") == command_meta
+        ):
+            return "unchanged"
+        self.update(
+            str(row["id"]),
+            {
+                "scope": scope,
+                "projectId": project_id,
+                "kind": "command",
+                "commandId": command_id,
+                "title": existing.get("title") or command_id,
+                "description": description,
+                "body": body,
+                "tags": existing.get("tags") or "",
+                "meta": command_meta,
+            },
+        )
+        return "updated"
+
+    def remove_command_entry(
+        self, scope: str, project_id: str | None, command_id: str
+    ) -> str:
+        """Delete a prompt row after a history rollback removed its command file."""
+        project_id = self._validate_project_scope(scope, project_id)
+        with self._lock, self._db() as connection:
+            row = connection.execute(
+                """
+                SELECT id FROM prompt_entries
+                WHERE kind = 'command' AND scope = ? AND project_id = ?
+                  AND command_id = ?
+                """,
+                (scope, project_id, command_id),
+            ).fetchone()
+        if row is None:
+            return "missing"
+        self.delete(str(row["id"]))
+        return "deleted"
+
+    def _validate_project_scope(self, scope: str, project_id: str | None) -> str:
+        if scope not in {"global", "project"}:
+            raise ValueError("作用域只能是 global / project")
+        if scope == "global":
+            return ""
+        project = self.settings.project_by_id(str(project_id or ""))
+        if project is None:
+            raise ValueError("项目不存在")
+        return str(project["id"])
 
     def versions(self, entry_id: str) -> list[dict[str, Any]]:
         with self._lock, self._db() as connection:

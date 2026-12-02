@@ -102,6 +102,52 @@ class BackupStore:
                 return entry
         return None
 
+    def register(
+        self,
+        files: Iterable[dict[str, Any]],
+        op: str,
+        label: str,
+        *,
+        owned_key: tuple[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Register an existing backup directory in the manifest.
+
+        Used by sync / skill-delete flows that already keep their own copies
+        under ``migrations/`` or ``skill-backups/``.
+        """
+        with self._lock:
+            data = self._load()
+            backup_id = f"{datetime.now():%Y%m%d-%H%M%S}-{op}-{secrets.token_hex(2)}"
+            normalized: list[dict[str, Any]] = []
+            for record in files:
+                path = str(record.get("path") or "")
+                if not path:
+                    continue
+                snapshot = record.get("snapshot")
+                normalized.append(
+                    {
+                        "path": path,
+                        "existed": bool(record.get("existed")),
+                        "snapshot": str(snapshot) if snapshot else None,
+                    }
+                )
+            entry = {
+                "id": backup_id,
+                "createdAt": datetime.now().isoformat(timespec="seconds"),
+                "op": op,
+                "label": label,
+                "files": normalized,
+            }
+            data["backups"].insert(0, entry)
+            if owned_key:
+                scope, agent_id = owned_key
+                key = f"{scope}:{agent_id}"
+                if key not in data["owned"][scope]:
+                    data["owned"][scope].append(key)
+            self._prune(data)
+            self._save(data)
+            return entry
+
     def rollback(self, backup_id: str) -> dict[str, Any]:
         with self._lock:
             data = self._load()
@@ -115,10 +161,23 @@ class BackupStore:
                 snapshot = record.get("snapshot")
                 if record.get("existed") and snapshot and Path(snapshot).exists():
                     path.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(snapshot, path)
+                    if Path(snapshot).is_dir():
+                        if path.exists():
+                            if path.is_dir():
+                                shutil.rmtree(path, ignore_errors=True)
+                            else:
+                                path.unlink()
+                        shutil.copytree(snapshot, path)
+                    else:
+                        if path.is_dir():
+                            shutil.rmtree(path, ignore_errors=True)
+                        shutil.copy2(snapshot, path)
                     restored.append(str(path))
                 elif not record.get("existed") and path.exists():
-                    path.unlink()
+                    if path.is_dir():
+                        shutil.rmtree(path, ignore_errors=True)
+                    else:
+                        path.unlink()
                     restored.append(str(path))
 
             entry["rolledBackAt"] = datetime.now().isoformat(timespec="seconds")

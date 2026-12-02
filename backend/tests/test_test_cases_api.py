@@ -170,6 +170,26 @@ def test_test_run_audit_and_routes(tmp_path: Path):
     assert image.content == b"png"
 
 
+def test_stop_run_endpoint_passes_run_id(tmp_path: Path):
+    app, _, client = _app(tmp_path)
+
+    class FakeRunner:
+        def __init__(self) -> None:
+            self.calls: list[str | None] = []
+
+        async def stop(self, run_id: str | None = None):
+            self.calls.append(run_id)
+            return {"id": run_id, "status": "cancelled"}
+
+    fake = FakeRunner()
+    app.state.test_case_runner = fake
+    response = client.post("/api/test-cases/runs/run-demo/stop")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "cancelled"
+    assert fake.calls == ["run-demo"]
+
+
 def test_ai_refine_timeout_error_does_not_leak_prompt(tmp_path: Path, monkeypatch):
     app, _, _ = _app(tmp_path)
     opencode = app.state.opencode

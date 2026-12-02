@@ -10,12 +10,27 @@ import { formatTime, shortPath } from '../utils';
 const OP_LABEL: Record<string, { label: string; color?: string }> = {
   'save-agent': { label: '保存 Agent', color: 'green' },
   'delete-agent': { label: '删除 Agent', color: 'red' },
+  'save-command': { label: '保存命令', color: 'green' },
+  'delete-command': { label: '删除命令', color: 'red' },
+  'save-skill': { label: '保存 Skill', color: 'green' },
+  'delete-skill': { label: '删除 Skill', color: 'red' },
+  'sync-import': { label: '同步导入', color: 'blue' },
 };
+
+interface OverlayBackup {
+  id: string;
+  createdAt: string;
+  kind: string;
+  rel: string;
+  path: string;
+  snapshot: string;
+}
 
 export default function History() {
   const { message, modal } = AntApp.useApp();
   const [backups, setBackups] = useState<BackupEntry[]>([]);
   const [loading, setLoading] = useState(true);
+  const [overlayBackups, setOverlayBackups] = useState<OverlayBackup[]>([]);
 
   const load = () => {
     setLoading(true);
@@ -25,28 +40,71 @@ export default function History() {
       .finally(() => setLoading(false));
   };
 
+  const loadOverlay = () => {
+    api<{ items: OverlayBackup[] }>('/history/overlay')
+      .then((data) => setOverlayBackups(data.items))
+      .catch((err: Error) => message.error(err.message));
+  };
+
   useEffect(() => {
     load();
+    loadOverlay();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const restoreOverlay = (entry: OverlayBackup) => {
+    modal.confirm({
+      title: '恢复这个全局覆盖安全副本？',
+      content: `会写回 ${entry.path}，并执行一次 opencode reload。`,
+      okText: '恢复',
+      cancelText: '取消',
+      onOk: async () => {
+        try {
+          const result = await postJson<{ restored: string }>(
+            `/history/overlay/${entry.id}/restore`,
+            {},
+          );
+          message.success(`已恢复 ${result.restored}`);
+          loadOverlay();
+        } catch (err) {
+          message.error((err as Error).message);
+        }
+      },
+    });
+  };
 
   const rollback = (entry: BackupEntry) => {
     modal.confirm({
       title: `回滚到 ${formatTime(entry.createdAt)} 的快照？`,
       content: (
         <div className="text-[13px] leading-6">
-          会恢复 {entry.files.length} 个文件到写入前的状态，之后执行一次 opencode reload。
+          会恢复 {entry.files.length} 个文件到写入前的状态，并重新应用当前项目
+          overlay；命令类 Prompt 会同步回 SQLite。
         </div>
       ),
       okText: '回滚',
       cancelText: '取消',
       onOk: async () => {
         try {
-          const result = await postJson<{ restored: string[] }>(
-            `/history/${entry.id}/rollback`,
-            {},
-          );
-          message.success(`已恢复 ${result.restored.length} 个文件`);
+          const result = await postJson<{
+            restored: string[];
+            reload?: { ok: boolean; output?: string };
+            prompt?: { commandId: string; status: string };
+          }>(`/history/${entry.id}/rollback`, {});
+          if (result.reload && !result.reload.ok) {
+            message.warning(
+              `已恢复 ${result.restored.length} 个文件，但 opencode reload 未成功：${
+                result.reload.output || '未知原因'
+              }`,
+            );
+          } else {
+            message.success(`已恢复 ${result.restored.length} 个文件`);
+          }
+          if (result.prompt) {
+            message.info(
+              `命令 Prompt ${result.prompt.commandId} 已同步：${result.prompt.status}`,
+            );
+          }
           load();
         } catch (err) {
           message.error((err as Error).message);
@@ -124,6 +182,43 @@ export default function History() {
     },
   ];
 
+  const overlayColumns: ColumnsType<OverlayBackup> = [
+    {
+      title: '时间',
+      dataIndex: 'createdAt',
+      width: 180,
+      render: (value: string) => <span className="ab-code text-[11px]">{value}</span>,
+    },
+    {
+      title: '类型',
+      dataIndex: 'kind',
+      width: 90,
+      render: (value: string) => (
+        <Tag variant="filled" className="!m-0 !text-[10px]">
+          {value === 'skills' ? 'Skill' : 'Agent'}
+        </Tag>
+      ),
+    },
+    {
+      title: '文件',
+      dataIndex: 'rel',
+      render: (value: string) => (
+        <span className="ab-code break-all text-[11px] text-muted">{value}</span>
+      ),
+    },
+    {
+      title: '',
+      key: 'actions',
+      width: 90,
+      align: 'right',
+      render: (_value, record) => (
+        <Button size="small" icon={<RollbackOutlined />} onClick={() => restoreOverlay(record)}>
+          恢复
+        </Button>
+      ),
+    },
+  ];
+
   return (
     <div>
       <PageHeader
@@ -178,6 +273,25 @@ export default function History() {
           }}
         />
       </div>
+
+      {overlayBackups.length > 0 && (
+        <div className="ab-card mt-5 rounded-xl">
+          <div className="border-b border-line px-4 py-3">
+            <div className="text-[14px] font-semibold">项目覆盖安全副本</div>
+            <div className="mt-1 text-[11px] text-muted">
+              切换项目时被覆盖、但目前没有被活动 overlay 管理的全局文件。项目切换通常会自动恢复；
+              这里只列出孤立副本，避免误覆盖当前项目配置。
+            </div>
+          </div>
+          <Table<OverlayBackup>
+            rowKey="id"
+            dataSource={overlayBackups}
+            columns={overlayColumns}
+            size="middle"
+            pagination={false}
+          />
+        </div>
+      )}
     </div>
   );
 }

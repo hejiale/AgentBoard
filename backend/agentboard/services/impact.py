@@ -205,21 +205,33 @@ class ImpactService:
             raise ValueError("测试用例不存在")
         pid = str(case["projectId"])
         paths = _unique_paths(f"{case.get('url', '')}\n{case.get('steps', '')}")
+        runs: list[dict[str, Any]] = []
+        for summary in self.tests.list_runs(case_id=case_id, limit=5):
+            run = self.tests.get_run(str(summary["id"]))
+            if run is None:
+                continue
+            runs.append(
+                {
+                    "id": run["id"],
+                    "status": run["status"],
+                    "startedAt": run["startedAt"],
+                }
+            )
+            paths.extend(_unique_paths("\n".join(self._run_texts(run))))
+        paths = list(dict.fromkeys(paths))
         endpoints = self._lookup_paths(pid, paths)
         return {
             "projectId": pid,
             "case": case,
             "paths": paths,
+            "runs": runs,
             "endpoints": endpoints,
             "pages": _dedupe_pages(endpoints),
             "services": self._services(endpoints),
         }
 
-    def run(self, run_id: str) -> dict[str, Any]:
-        run = self.tests.get_run(run_id)
-        if run is None:
-            raise ValueError("执行记录不存在")
-        pid = str(run["projectId"])
+    @staticmethod
+    def _run_texts(run: dict[str, Any]) -> list[str]:
         texts = [str(run.get("pageUrl") or ""), str(run.get("error") or "")]
         for step in run.get("steps", []):
             texts.append(str(step.get("raw") or ""))
@@ -227,7 +239,14 @@ class ImpactService:
         for event in run.get("events", []):
             texts.append(str(event.get("text") or ""))
             texts.append(str(event.get("url") or ""))
-        paths = _unique_paths("\n".join(texts))
+        return texts
+
+    def run(self, run_id: str) -> dict[str, Any]:
+        run = self.tests.get_run(run_id)
+        if run is None:
+            raise ValueError("执行记录不存在")
+        pid = str(run["projectId"])
+        paths = _unique_paths("\n".join(self._run_texts(run)))
         endpoints = self._lookup_paths(pid, paths)
         try:
             similar = self.knowledge.similar_failures(run_id, limit=5)
@@ -253,7 +272,13 @@ class ImpactService:
             result = self.api_index.lookup(
                 project_id, path, limit=5, with_pages=True
             )
-            for endpoint in result.get("endpoints", []):
+            items = result.get("endpoints", [])
+            if not items:
+                result = self.api_index.lookup(
+                    project_id, path, limit=5, with_pages=False
+                )
+                items = result.get("endpoints", [])
+            for endpoint in items:
                 endpoint_id = str(endpoint.get("id") or "")
                 if endpoint_id and endpoint_id not in seen:
                     seen.add(endpoint_id)

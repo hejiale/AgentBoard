@@ -3,50 +3,41 @@
 Run from ``scripts/build-client.ps1`` or directly:
 
     backend\\.venv\\Scripts\\python.exe packaging\\build_client.py
+
+The build produces two executables sharing one ``_internal`` directory:
+
+- ``AgentBoard.exe``     - desktop GUI (windowed)
+- ``AgentBoardCLI.exe``  - console companion for api-doctor / MCP stdio
 """
 
 from __future__ import annotations
 
-import os
+import shutil
 from pathlib import Path
 
 import PyInstaller.__main__
 
 ROOT = Path(__file__).resolve().parents[1]
-BACKEND = ROOT / "backend"
-FRONTEND = ROOT / "frontend"
-ENTRY = ROOT / "packaging" / "entry.py"
-ICON = BACKEND / "agentboard" / "assets" / "agentboard.ico"
 DIST = ROOT / "dist-client"
 WORK = ROOT / "build-client"
-SPEC = ROOT / "packaging"
+SPEC = ROOT / "packaging" / "client.spec"
+TARGET = DIST / "AgentBoard"
 
 args = [
     "--noconfirm",
     "--clean",
-    "--windowed",
-    "--onedir",
-    "--name",
-    "AgentBoard",
     f"--distpath={DIST}",
     f"--workpath={WORK}",
-    f"--specpath={SPEC}",
-    f"--icon={ICON}",
-    f"--paths={BACKEND}",
-    f"--add-data={FRONTEND / 'dist'}{os.pathsep}frontend/dist",
-    f"--add-data={BACKEND / 'agentboard' / 'assets'}{os.pathsep}agentboard/assets",
-    "--collect-all=rapidocr_onnxruntime",
-    "--collect-all=cv2",
-    "--collect-all=playwright",
-    "--collect-submodules=webview",
-    "--hidden-import=webview.platforms.edgechromium",
-    "--hidden-import=uvicorn.logging",
-    "--hidden-import=uvicorn.loops.auto",
-    "--hidden-import=uvicorn.protocols.http.auto",
-    "--hidden-import=uvicorn.protocols.websockets.auto",
-    "--hidden-import=uvicorn.lifespan.on",
-    str(ENTRY),
+    str(SPEC),
 ]
 
 if __name__ == "__main__":
     PyInstaller.__main__.run(args)
+    if TARGET.is_dir():
+        shutil.copytree(ROOT / "scripts", TARGET / "scripts", dirs_exist_ok=True)
+        shutil.copytree(
+            ROOT / "integrations" / "opencode-api-doctor",
+            TARGET / "integrations" / "opencode-api-doctor",
+            dirs_exist_ok=True,
+        )
+        print(f"Copied MCP wrappers and plugin into {TARGET}")

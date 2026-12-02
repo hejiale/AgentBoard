@@ -76,6 +76,39 @@ def test_preview_reports_modified_and_apply_respects_overwrite(tmp_path: Path):
     assert source.exists()
 
 
+def test_sync_registers_restorable_history_backup(tmp_path: Path):
+    client, settings, project = _client(tmp_path)
+    base = Path(project["path"])
+    _write_project_agent(base, "demo", "PROJECT VERSION")
+    _write_project_agent(base, "new-agent", "NEW VERSION")
+    client.get("/api/projects")
+    store_root = settings.home / "projects" / project["id"] / "agents"
+    (store_root / "demo.md").write_text(
+        "---\ndescription: demo\nmode: primary\n---\n\nBOARD VERSION\n",
+        encoding="utf-8",
+    )
+    (store_root / "new-agent.md").unlink()
+
+    applied = client.post(
+        "/api/projects/sync",
+        json={"projectId": project["id"], "overwrite": True, "prune": False},
+    )
+    assert applied.status_code == 200, applied.text
+    backup_id = applied.json()["backupId"]
+    assert backup_id
+    assert "PROJECT VERSION" in (store_root / "demo.md").read_text(encoding="utf-8")
+    assert (store_root / "new-agent.md").exists()
+
+    history = client.get("/api/history").json()["backups"]
+    entry = next(item for item in history if item["id"] == backup_id)
+    assert entry["op"] == "sync-import"
+
+    rolled = client.post(f"/api/history/{backup_id}/rollback")
+    assert rolled.status_code == 200, rolled.text
+    assert "BOARD VERSION" in (store_root / "demo.md").read_text(encoding="utf-8")
+    assert not (store_root / "new-agent.md").exists()
+
+
 def test_startup_does_not_overwrite_existing_store(tmp_path: Path):
     client, settings, project = _client(tmp_path)
     base = Path(project["path"])

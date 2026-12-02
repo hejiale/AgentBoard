@@ -26,6 +26,23 @@ def _prepare_streams() -> None:
         sys.stderr = io.StringIO()
 
 
+def _is_cli_binary() -> bool:
+    return Path(sys.executable).stem.lower().endswith("cli")
+
+
+def _print_cli_usage() -> None:
+    print(
+        "AgentBoardCLI 是 AgentBoard 的控制台伴生程序，正常使用请启动 AgentBoard.exe。\n"
+        "\n"
+        "可用命令：\n"
+        "  mcp-kb | mcp-test | mcp-impact | mcp-checks | mcp-browser\n"
+        "  api-diagnose [图片] [--text 文本] [--json]\n"
+        "  save-note --file 文件 --project 项目ID [--json]\n"
+        "  api-index-scan --project 项目ID\n"
+        "  serve --port 8787\n"
+    )
+
+
 def _prepare_home() -> None:
     if os.environ.get("AGENTBOARD_HOME"):
         return
@@ -48,6 +65,13 @@ def main() -> None:
     try:
         _prepare_streams()
         _prepare_home()
+        from agentboard.cli_dispatch import dispatch
+
+        if dispatch(sys.argv[1:]):
+            return
+        if _is_cli_binary() and not sys.argv[1:]:
+            _print_cli_usage()
+            return
         from agentboard.main import cli
 
         cli()

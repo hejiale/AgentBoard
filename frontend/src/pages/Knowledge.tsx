@@ -619,6 +619,11 @@ export default function Knowledge({ session, initialQuery, onQueryConsumed }: Pr
                 {record.pageUrl}
               </span>
             )}
+            {record.verifiedRunId && (
+              <span className="ab-code truncate text-accent" title={record.verifiedRunId}>
+                verified={record.verifiedRunId}
+              </span>
+            )}
           </div>
         </div>
       ),
