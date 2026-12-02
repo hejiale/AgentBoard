@@ -2,9 +2,9 @@
 
 > 面向 OpenCode 的本地「配置与内容工作台」：管理多项目 Agent / Skill、执行浏览器自测与测试用例，并把执行记录、接口和排查经验沉淀成本地知识库。
 
-**当前状态：v0.1 可运行版本（2026-12-02，含 P0/P1 流程优化）。**
+**当前状态：v0.1 可运行版本（2026-12-02，含 P0/P1 流程优化与代码清理）。**
 
-本次流程优化：
+本次更新：
 
 - 启动时不再用项目目录静默覆盖 AgentBoard 主副本；
 - 「同步」改为单项目、先扫描差异、可选覆盖 / 删除的导入流程；
@@ -13,7 +13,8 @@
 - 执行记录增加重跑、查知识库、处理错误签名、复制 api-doctor 提示、影响面、跑检查；
 - 测试用例支持标签 / 套件、批量执行、重跑失败；
 - 环境体检增加 MCP / 插件状态与缺失 MCP 安装；
-- 插件与脚本去掉部分硬编码路径，支持非 `D:\AgentBoard` 安装。
+- 插件与脚本去掉部分硬编码路径，支持非 `D:\AgentBoard` 安装；
+- 清理重复文件与未使用代码：移除 `config_copy.py`、`agents_copy.py` 等副本，删除后端未引用符号、前端未使用类型与 `dayjs` 依赖。
 
 已实现：
 
@@ -279,7 +280,7 @@ screenshot
 - 返回 `run:<id>#step-<n>` 或 `doc:<id>#Lx-Ly` 引用；
 - 错误签名页：跨执行聚合次数、最近出现、涉及执行数，可记录根因 / 修复 / 状态。
 
-### 6.4 知识库 API
+### 6.4 知识库与相关 API
 
 ```text
 GET  /api/kb/stats
@@ -298,12 +299,15 @@ POST /api/projects/sync           { projectId?, overwrite?, prune? }
 GET  /api/impact/run              ?runId
 GET  /api/impact/api              ?query&projectId&method&limit
 GET  /api/impact/page             ?pageFile&projectId&limit
+GET  /api/impact/service          ?service&projectId&limit
 GET  /api/impact/search           ?query&projectId&limit
 GET  /api/impact/test             ?caseId
 GET  /api/checks                  ?projectId
 POST /api/checks/run              { preset, projectId?, timeoutSeconds? }
 GET  /api/integrations
 POST /api/integrations/mcp/install { names?: string[] }
+POST /api/ocr/diagnose            { projectId?, text?, imagePath?, imageBase64?, filename? }
+POST /api/ocr/save                { projectId?, markdown, title?, runId? }
 ```
 
 ### 6.5 接口索引
@@ -561,7 +565,8 @@ AgentBoard/
 ├─ backend/
 │  ├─ agentboard/
 │  │  ├─ app.py                 # FastAPI 工厂 / token / 静态托管
-│  │  ├─ main.py                # serve / gui / api-diagnose
+│  │  ├─ main.py                # serve / gui / api-diagnose / save-note / api-index-scan
+│  │  ├─ cli_dispatch.py        # 冻结客户端的 MCP 子命令分发
 │  │  ├─ config.py              # 数据目录、token、项目注册
 │  │  ├─ schemas.py
 │  │  ├─ mcp_kb.py              # ab-kb MCP（stdio）
@@ -569,9 +574,10 @@ AgentBoard/
 │  │  ├─ mcp_impact.py          # ab-impact MCP
 │  │  ├─ mcp_checks.py          # ab-checks MCP
 │  │  ├─ mcp_browser.py         # ab-browser MCP
-│  │  ├─ api/                   # system / projects / agents / prompts / history / browser / tests / kb / api-index / ocr / impact / checks / integrations
+│  │  ├─ api/                   # system / projects / agents / prompts / history / browser / test_cases / knowledge / api_index / ocr / impact / checks / integrations
 │  │  ├─ services/
 │  │  │  ├─ opencode.py         # 路径发现、项目 Agent / Skill / Command、reload、校验
+│  │  │  ├─ agent_skills.py     # Agent ↔ Skill 关联、Skills 区块渲染
 │  │  │  ├─ project_sync.py     # 项目配置 diff / 单向导入 / 备份
 │  │  │  ├─ skills.py
 │  │  │  ├─ prompts.py          # Prompt 片段 / 命令 / 版本
@@ -579,8 +585,12 @@ AgentBoard/
 │  │  │  ├─ checks.py           # package.json 检查
 │  │  │  ├─ backup.py
 │  │  │  ├─ browser.py
+│  │  │  ├─ browser_urls.py     # 巡检链接归一化
 │  │  │  ├─ test_cases.py
 │  │  │  ├─ test_runner.py
+│  │  │  ├─ test_steps.py       # 步骤 DSL 解析
+│  │  │  ├─ generation_jobs.py  # 异步生成任务
+│  │  │  ├─ secret_store.py     # 测试密码 DPAPI
 │  │  │  ├─ knowledge.py        # 知识库
 │  │  │  ├─ api_index.py        # 接口 → 页面索引
 │  │  │  ├─ api_diagnose.py     # OCR 文本 → 接口 → 诊断
@@ -588,6 +598,7 @@ AgentBoard/
 │  │  │  └─ frontmatter.py
 │  │  └─ assets/agentboard.ico
 │  ├─ tests/                    # pytest（105 个）
+│  ├─ README.md                 # 后端开发说明
 │  └─ pyproject.toml
 ├─ frontend/
 │  └─ src/                      # React 19 + Vite 8 + antd 6 + Tailwind 3
