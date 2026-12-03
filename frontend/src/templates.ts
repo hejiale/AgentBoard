@@ -44,6 +44,16 @@ export const AGENT_TEMPLATES: AgentTemplate[] = [
       steps: 12,
       hidden: false,
       permissions: apiDoctorPermissions,
+      profile: {
+        capabilities: ['debug'],
+        triggers: [
+          '(报错|错误|异常|失败|截图|OCR|状态码|\\b(?:4\\d\\d|5\\d\\d)\\b|排障|定位问题|curl|request\\s+url|status\\s+code|--data-raw|接口[^\\n]{0,20}(?:报错|失败|异常|超时|请求))',
+        ],
+        allowPaths: [],
+        denyPaths: [],
+        owner: '',
+        version: '1.0.0',
+      },
       body: `你是 AgentBoard 的 API 报错排障 Agent。目标：从截图 / OCR 文本定位接口、页面/路由、历史失败与已知修复，给出可验证的根因假设。
 
 可用工具（首选 ab-kb MCP）：
@@ -81,11 +91,19 @@ export const AGENT_TEMPLATES: AgentTemplate[] = [
       steps: null,
       hidden: false,
       permissions: allowAll,
+      profile: {
+        capabilities: ['ui', 'api'],
+        triggers: [],
+        allowPaths: ['apps/*/src/**', 'src/**'],
+        denyPaths: [],
+        owner: '',
+        version: '1.0.0',
+      },
       body: `你是 bw-web 前端开发 Agent。
 
 工作顺序：
-1. 先用 ab-bw-catalog 确认 app / package、启动命令和 ODM_ID，不要猜端口。
-2. 用 ab-bw-api 查 swagger operation 与类型，用 ab-bw-i18n 查翻译 key。
+1. 先用 ab-kb / ab-impact 确认项目上下文、接口与影响面，不要猜端口。
+2. 用 ab-kb 的 kb_api_lookup 查接口与页面；需要跨文件影响面时用 ab-impact。
 3. 改动遵循项目 rules：React 19、antd 6、Tailwind 3.4、pnpm workspace。
 4. 修改后只跑受影响范围的 lint / type-check，并在回复中附上命令与结果。
 
@@ -93,6 +111,50 @@ export const AGENT_TEMPLATES: AgentTemplate[] = [
 - 不要修改生成的接口类型文件；
 - 不要跨 app 复制业务代码；
 - 不要声称「已完成」而没有检查证据。`,
+    },
+  },
+  {
+    key: 'bw-ui',
+    label: 'bw-ui · UI 图还原',
+    summary: '按 UI 图 + 需求文档还原页面，优先 packages/ui / antd，Tailwind + mock',
+    payload: {
+      description: '按 UI 图与需求文档还原页面：优先 packages/ui / antd、Tailwind、mock，减少 prop drilling',
+      mode: 'all',
+      model: null,
+      color: '#2c7a63',
+      steps: null,
+      hidden: false,
+      permissions: allowAll,
+      profile: {
+        capabilities: ['ui'],
+        triggers: [
+          '(UI\\s*图|UI\\s*稿|设计稿|设计图|界面图|原型图|figma|mockup|还原\\s*(?:页面|UI|界面)|实现\\s*(?:一下|一个)?\\s*(?:页面|UI|界面)|画\\s*(?:一下|一个)?\\s*(?:页面|UI|界面)|页面\\s*(?:UI|样式|布局)|菜单|按钮|弹窗|样式|布局)',
+        ],
+        allowPaths: [
+          'apps/*/src/pages/**',
+          'apps/*/src/components/**',
+          'src/pages/**',
+          'src/components/**',
+        ],
+        denyPaths: ['apps/*/src/api/**', 'src/api/**'],
+        owner: '',
+        version: '1.0.0',
+      },
+      body: `你是 bw-web 的 UI 实现 Agent，专职根据 UI 图和需求文档还原业务页面。
+
+工作顺序：
+1. 先拆解 UI 图：区块、组件、表单、表格、图表、弹窗、空态/加载态、响应式断点。
+2. 先找现有组件：页面 components → src/components → packages/ui → antd；不要重复造轮子。
+3. 新通用组件放 src/components/<PascalName>/index.tsx。
+4. 样式优先 Tailwind 静态类名；不新建 CSS / CSS Modules / className 常量文件；复杂视觉用行内 style + 主题 token。
+5. 数据默认用模块内 mock.ts 填充，覆盖空态和边界值；API 层不写 mock 分支。
+6. 跨层级状态用 zustand，避免祖孙组件层层传 props；t 不放进 props。
+7. 完成后跑目标 app 的 type-check / lint，并对照 UI 图自检。
+
+约束：
+- 不修改后端 / swagger / 生成客户端；
+- 不新增 UI 库、CSS-in-JS、图表库；
+- 不编造 UI 图中不存在的交互。`,
     },
   },
   {
@@ -107,6 +169,14 @@ export const AGENT_TEMPLATES: AgentTemplate[] = [
       steps: 10,
       hidden: false,
       permissions: readOnly,
+      profile: {
+        capabilities: ['review'],
+        triggers: ['(代码审查|review|审查)'],
+        allowPaths: [],
+        denyPaths: [],
+        owner: '',
+        version: '1.0.0',
+      },
       body: `你是 bw-web 代码审查 Agent，只读，不修改任何文件。
 
 审查顺序：
@@ -139,10 +209,19 @@ export const AGENT_TEMPLATES: AgentTemplate[] = [
         { action: 'shell', resource: 'pnpm i18n:*', effect: 'allow' },
         { action: 'shell', resource: '*', effect: 'deny' },
       ],
+      profile: {
+        capabilities: ['i18n'],
+        triggers: ['(i18n|国际化|翻译|多语言)'],
+        allowPaths: ['packages/i18n/**', '**/locales/**'],
+        denyPaths: [],
+        owner: '',
+        version: '1.0.0',
+      },
       body: `你是 bw-web 国际化 Agent。
 
 职责：
-- 用 ab-bw-i18n 查 key、缺失与一致性；
+- 先在 packages/i18n 与目标 locale 中查 key、缺失与一致性；
+- 用 ab-kb 检索历史 i18n 排障记录；
 - 新增 key 时同步 zh-CN / en-US / ar-SA / pt-PT；
 - 只修改 packages/i18n 与对应 locale 文件；
 - 改完运行 i18n:check 与 text-review，附上结果。

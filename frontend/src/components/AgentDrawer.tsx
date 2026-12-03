@@ -18,6 +18,7 @@ import { api, postJson } from '../api';
 import type {
   AgentDetail,
   AgentPayload,
+  AgentProfile,
   AgentSkillOption,
   AgentSkillRef,
   PermissionRule,
@@ -68,6 +69,45 @@ const DEFAULT_RULES: PermissionRule[] = [
   { action: 'edit', resource: '*', effect: 'allow' },
   { action: 'shell', resource: '*', effect: 'ask' },
 ];
+
+const DEFAULT_PROFILE: AgentProfile = {
+  capabilities: [],
+  triggers: [],
+  allowPaths: [],
+  denyPaths: [],
+  owner: '',
+  version: '1.0.0',
+};
+
+const CAPABILITY_OPTIONS = [
+  { value: 'ui', label: 'UI · 页面 / 组件' },
+  { value: 'api', label: 'API · 接口 / 类型' },
+  { value: 'debug', label: 'Debug · 报错 / 排查' },
+  { value: 'test', label: 'Test · 测试 / 回归' },
+  { value: 'review', label: 'Review · 代码审查' },
+  { value: 'i18n', label: 'i18n · 多语言' },
+  { value: 'release', label: 'Release · 发布 / 合并' },
+];
+
+const splitLines = (value: unknown): string[] =>
+  String(value ?? '')
+    .split('\n')
+    .map((item) => item.trim())
+    .filter(Boolean);
+
+const joinLines = (value: string[] | undefined): string => (value ?? []).join('\n');
+
+const profileFields = (profile?: AgentProfile | null) => {
+  const data = profile ?? DEFAULT_PROFILE;
+  return {
+    capabilities: data.capabilities,
+    triggers: joinLines(data.triggers),
+    allowPaths: joinLines(data.allowPaths),
+    denyPaths: joinLines(data.denyPaths),
+    owner: data.owner,
+    version: data.version,
+  };
+};
 
 export default function AgentDrawer({
   open,
@@ -170,6 +210,7 @@ export default function AgentDrawer({
             hidden: detail.hidden,
             permissions: detail.permissions?.length ? detail.permissions : DEFAULT_RULES,
             skills: (detail.skills ?? []).map(skillKey),
+            ...profileFields(detail.profile),
             body: detail.body,
           });
           setMissingSkills(detail.missingSkills ?? []);
@@ -185,6 +226,7 @@ export default function AgentDrawer({
         color: '#2c7a63',
         permissions: DEFAULT_RULES,
         skills: [],
+        ...profileFields(DEFAULT_PROFILE),
         body: '',
       });
     }
@@ -283,6 +325,14 @@ export default function AgentDrawer({
         effect: rule.effect,
       })),
       skills,
+      profile: {
+        capabilities: (values.capabilities ?? []) as string[],
+        triggers: splitLines(values.triggers),
+        allowPaths: splitLines(values.allowPaths),
+        denyPaths: splitLines(values.denyPaths),
+        owner: String(values.owner ?? '').trim(),
+        version: String(values.version ?? '').trim() || '1.0.0',
+      },
       body: values.body ?? '',
     };
   };
@@ -363,6 +413,14 @@ export default function AgentDrawer({
                   : ' · reload 有告警'
                 : ' · 项目未激活，暂未同步到全局'}
             </div>
+            {result.routes && (
+              <div className="mt-1 text-[12px] text-muted">
+                路由表{' '}
+                {result.routes.ok
+                  ? `已更新（${result.routes.count} 条）`
+                  : '更新失败，请查看 warnings'}
+              </div>
+            )}
             {result.warnings.length > 0 && (
               <ul className="mb-0 mt-3 pl-4 text-amber">
                 {result.warnings.map((warning) => (
@@ -384,8 +442,10 @@ export default function AgentDrawer({
   const applyTemplate = (key: string) => {
     const template = AGENT_TEMPLATES.find((item) => item.key === key);
     if (!template) return;
+    const { profile, ...rest } = template.payload;
     form.setFieldsValue({
-      ...template.payload,
+      ...rest,
+      ...profileFields(profile),
       id: form.getFieldValue('id') || template.key,
       scope: form.getFieldValue('scope') || scope,
     });
@@ -579,6 +639,61 @@ export default function AgentDrawer({
                   />
                 </Form.Item>
 
+                <div className="mb-4 rounded-lg border border-line bg-[#fbf9f2] p-3">
+                  <div className="mb-2 text-[12px] font-semibold">能力与路由</div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Form.Item
+                      label="能力"
+                      name="capabilities"
+                      extra="用于路由、筛选和后续能力治理"
+                    >
+                      <Select
+                        mode="tags"
+                        allowClear
+                        placeholder="ui / api / debug / test"
+                        options={CAPABILITY_OPTIONS}
+                      />
+                    </Form.Item>
+                    <Form.Item
+                      label="版本"
+                      name="version"
+                      extra="Agent 配置版本，便于变更追踪"
+                    >
+                      <Input placeholder="1.0.0" />
+                    </Form.Item>
+                  </div>
+                  <Form.Item
+                    label="触发规则"
+                    name="triggers"
+                    extra="每行一个正则；保存后自动写入 agent-routes.json"
+                  >
+                    <Input.TextArea
+                      rows={4}
+                      className="ab-code"
+                      placeholder={'UI\\s*图|设计稿\nswagger|openapi'}
+                    />
+                  </Form.Item>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Form.Item
+                      label="允许路径"
+                      name="allowPaths"
+                      extra="每行一个 glob，例如 apps/*/src/pages/**"
+                    >
+                      <Input.TextArea rows={3} className="ab-code" />
+                    </Form.Item>
+                    <Form.Item
+                      label="禁止路径"
+                      name="denyPaths"
+                      extra="每行一个 glob，例如 apps/*/src/api/**"
+                    >
+                      <Input.TextArea rows={3} className="ab-code" />
+                    </Form.Item>
+                  </div>
+                  <Form.Item label="负责人" name="owner" extra="变更追踪用">
+                    <Input placeholder="例如 hejia" />
+                  </Form.Item>
+                </div>
+
                 <Form.Item label="模式" name="mode" rules={[{ required: true }]}>
                   <Select
                     options={[
@@ -724,6 +839,9 @@ export default function AgentDrawer({
                 <div className="mb-3 flex items-center justify-between text-[11px] text-muted">
                   <span>将写入的内容（本地预览，尚未落盘）</span>
                   {check && <span className="ab-code">{shortPath(check.path, 3)}</span>}
+                </div>
+                <div className="mb-2 text-[11px] text-muted">
+                  Agent Profile 会写入同目录的 &lt;id&gt;.agentboard.json，不进入 OpenCode frontmatter。
                 </div>
                 <pre className="ab-code m-0 max-h-[620px] overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-[#fbf9f2] p-4 text-[12px] leading-6 text-ink">
                   {check?.markdown ?? preview}

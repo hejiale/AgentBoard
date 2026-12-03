@@ -42,6 +42,14 @@ const MAX_FINAL_CHARS = 40_000
 const API_TEXT =
   /(?:^|\n)\s*curl\b|Request\s+URL\s*:|Status\s+Code\s*:|--data-raw|--data-binary|接口[^\n]{0,20}(?:报错|失败|异常|超时)|(?:GET|POST|PUT|PATCH|DELETE)\s+\/\S+[^\n]{0,40}(?:4\d\d|5\d\d|报错|失败|异常|超时)/i
 
+// 明确的接口错误信号：出现这些词时，即使同时提到 UI，也优先走 api-doctor。
+const API_ERROR_TEXT =
+  /(报错|错误|异常|失败|超时|状态码|\b(?:4\d\d|5\d\d)\b|request\s+url|status\s+code|curl|--data-raw|接口[^\n]{0,20}(?:报错|失败|异常|超时))/i
+
+// UI 设计 / UI 走查 / UI bug 的信号：没有接口错误信号时，不进入 api-doctor。
+const UI_TEXT =
+  /(UI\s*图|UI\s*稿|UI\s*设计|界面设计|页面设计|设计稿|设计图|界面图|页面截图|UI\s*截图|原型图|高保真|视觉还原|figma|mockup|design\s*spec|还原\s*(?:页面|UI|界面)|实现\s*(?:一下|一个)?\s*(?:页面|UI|界面)|画\s*(?:一下|一个)?\s*(?:页面|UI|界面)|做\s*(?:一下|一个)?\s*(?:页面|UI|界面)|新建\s*(?:一个)?页面|改造\s*(?:页面|UI)|修改\s*(?:页面|UI)|改\s*(?:一下)?\s*(?:页面|UI)|优化\s*(?:页面|UI|样式|布局)|调整\s*(?:页面|UI|样式|布局)|页面\s*(?:UI|样式|布局)|菜单|按钮|弹窗|抽屉|下拉|表单|布局|样式|间距|对齐|颜色|图标|字体|交互|点击|展开|收起|无法点击|没反应|不生效|遮挡|错位|换行|滚动|hover|focus|disabled|白屏|卡死)/i
+
 type PromptFile = { uri?: string; name?: string; description?: string }
 type PendingSession = {
   directory: string
@@ -353,6 +361,14 @@ export default Plugin.define({
         const text = String(event?.prompt?.text ?? "")
         const files: PromptFile[] = Array.isArray(event?.prompt?.files) ? event.prompt.files : []
         const image = imageFile(files)
+
+        // UI 设计图 / UI bug 截图交给 agent-router 的 bw-ui 路由；
+        // 只有同时存在明确的接口错误信号时，才让 api-doctor 介入。
+        if (UI_TEXT.test(text) && !API_ERROR_TEXT.test(text)) {
+          await log(`skip api-doctor: UI work text=${text.slice(0, 120)}`)
+          return
+        }
+
         if (!image && !isApiLike(text)) return
 
         const imagePath = image ? await materializeImage(image) : undefined
@@ -388,12 +404,9 @@ export default Plugin.define({
         const sessionID = event?.sessionID
         if (sessionID) {
           rememberSession(String(sessionID), result)
-          try {
-            await ctx.session.switchAgent({ sessionID, agent: "api-doctor" })
-            await log("switched agent to api-doctor")
-          } catch (error) {
-            await log(`switchAgent failed: ${String(error)}`)
-          }
+          // Agent routing is owned by agent-router. This plugin only diagnoses
+          // and injects the precheck; it must not switch agents itself.
+          await log("precheck injected; agent switch is owned by agent-router")
         }
       } catch (error) {
         await log(`prompt hook failed: ${String(error)}`)

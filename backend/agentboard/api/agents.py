@@ -7,7 +7,12 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query
 
 from agentboard.api.deps import get_generation_jobs, get_opencode
-from agentboard.schemas import AgentGeneratePayload, AgentPayload, AgentPreview
+from agentboard.schemas import (
+    AgentGeneratePayload,
+    AgentPayload,
+    AgentPreview,
+    RoutePreviewPayload,
+)
 from agentboard.services.generation_jobs import GenerationJobStore
 from agentboard.services.opencode import OpenCodeService
 
@@ -93,6 +98,30 @@ def agent_skills(
         "scope": scope,
         "projectId": projectId,
     }
+
+
+@router.post("/route-preview")
+def preview_route(
+    payload: RoutePreviewPayload,
+    opencode: OpenCodeService = Depends(get_opencode),
+) -> dict[str, Any]:
+    return opencode.preview_agent_route(payload.text, payload.projectId)
+
+
+@router.post("/routes/rebuild")
+def rebuild_routes(
+    opencode: OpenCodeService = Depends(get_opencode),
+) -> dict[str, Any]:
+    return opencode.rebuild_agent_routes()
+
+
+@router.get("/routes/recent")
+def recent_routes(
+    limit: int = Query(default=50, ge=1, le=200),
+    opencode: OpenCodeService = Depends(get_opencode),
+) -> dict[str, Any]:
+    items = opencode.recent_agent_routes(limit)
+    return {"routes": items, "count": len(items)}
 
 
 @router.get("/{agent_id:path}")

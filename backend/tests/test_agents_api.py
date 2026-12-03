@@ -1,7 +1,9 @@
+import io
 import json
 from pathlib import Path
 import subprocess
 import time
+import zipfile
 
 from fastapi.testclient import TestClient
 
@@ -91,6 +93,135 @@ def test_preview_does_not_write(tmp_path: Path):
     assert response.status_code == 200
     assert response.json()["markdown"].startswith("---")
     assert not (settings.home / "opencode" / "agents" / "demo.md").exists()
+
+
+def test_preview_warns_for_broad_shell_and_edit(tmp_path: Path):
+    app, settings, _ = _app(tmp_path)
+    client = TestClient(app, headers={"x-agentboard-token": settings.token})
+
+    response = client.post(
+        "/api/agents/preview",
+        json={
+            "id": "risky",
+            "scope": "global",
+            "description": "risky agent",
+            "permissions": [
+                {"action": "shell", "resource": "*", "effect": "allow"},
+                {"action": "edit", "resource": "*", "effect": "allow"},
+            ],
+            "body": "你是测试 Agent，正文长度需要超过二十个字符。",
+        },
+    )
+
+    assert response.status_code == 200
+    warnings = response.json()["warnings"]
+    assert any("shell" in item for item in warnings)
+    assert any("edit/write" in item for item in warnings)
+
+
+def test_agent_profile_sidecar_and_route_preview(tmp_path: Path, monkeypatch):
+    app, settings, opencode = _app(tmp_path)
+    monkeypatch.setattr(opencode, "reload", lambda *args, **kwargs: {"ok": True, "output": "stub"})
+    monkeypatch.setattr(opencode, "_agent_visible", lambda *args: True)
+    client = TestClient(app, headers={"x-agentboard-token": settings.token})
+
+    response = client.post(
+        "/api/agents",
+        json={
+            "id": "bw-ui",
+            "scope": "project",
+            "description": "UI 页面实现",
+            "mode": "all",
+            "permissions": [{"action": "edit", "resource": "*", "effect": "allow"}],
+            "profile": {
+                "capabilities": ["ui"],
+                "triggers": ["UI\\s*图|设计稿"],
+                "allowPaths": ["apps/*/src/pages/**"],
+                "denyPaths": ["apps/*/src/api/**"],
+                "owner": "tester",
+                "version": "1.0.0",
+            },
+            "body": "你是 UI 实现 Agent，按 UI 图和需求文档还原页面。",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    target = (
+        settings.home
+        / "projects"
+        / settings.active_project_id
+        / "agents"
+        / "bw-ui.md"
+    )
+    sidecar = target.with_name("bw-ui.agentboard.json")
+    assert sidecar.exists()
+    assert json.loads(sidecar.read_text(encoding="utf-8"))["capabilities"] == ["ui"]
+
+    route_file = settings.home / "agent-routes.json"
+    routes = json.loads(route_file.read_text(encoding="utf-8"))
+    assert any(item["agent"] == "bw-ui" for item in routes)
+
+    preview = client.post(
+        "/api/agents/route-preview",
+        json={"text": "按 UI 图实现页面"},
+    )
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["matched"]["agent"] == "bw-ui"
+
+    deleted = client.delete("/api/agents/bw-ui?scope=project")
+    assert deleted.status_code == 200, deleted.text
+    assert not sidecar.exists()
+    routes = json.loads(route_file.read_text(encoding="utf-8"))
+    assert all(item["agent"] != "bw-ui" for item in routes)
+
+
+def test_recent_agent_routes_and_export(tmp_path: Path):
+    app, settings, _ = _app(tmp_path)
+    client = TestClient(app, headers={"x-agentboard-token": settings.token})
+
+    logs = settings.home / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    (logs / "agent-routes.jsonl").write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "at": "2026-12-03T10:00:00",
+                        "text": "按 UI 图实现页面",
+                        "agent": "bw-ui",
+                        "reason": "matched",
+                        "image": True,
+                    },
+                    ensure_ascii=False,
+                ),
+                json.dumps(
+                    {
+                        "at": "2026-12-03T10:01:00",
+                        "text": "接口报错 500",
+                        "agent": "api-doctor",
+                        "reason": "matched",
+                        "image": False,
+                    },
+                    ensure_ascii=False,
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    recent = client.get("/api/agents/routes/recent?limit=10")
+    assert recent.status_code == 200, recent.text
+    assert recent.json()["routes"][0]["agent"] == "api-doctor"
+    assert recent.json()["count"] == 2
+
+    exported = client.get("/api/export")
+    assert exported.status_code == 200, exported.text
+    assert exported.headers["content-type"].startswith("application/zip")
+    with zipfile.ZipFile(io.BytesIO(exported.content)) as archive:
+        names = set(archive.namelist())
+    assert "backup.json" in names
+    assert "data/config.json" in names
 
 
 def _write_skill(root: Path, dir_name: str, description: str = "测试 Skill") -> Path:

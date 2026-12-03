@@ -2,7 +2,7 @@
 
 > 本文只讲“日常怎么用”。功能清单、实现细节、API 和目录结构见 [README.md](./README.md)。
 
-**适用版本**：v0.1（2026-12-02，含 P0/P1 流程优化与代码清理）  
+**适用版本**：v0.3.4（2026-12-03，含单一路由决策、最近路由、数据导出与一键重建）  
 **默认数据目录**：`D:\AgentBoardData`，可用 `AGENTBOARD_HOME` 覆盖。
 
 ---
@@ -124,6 +124,10 @@ pnpm --dir frontend install
 
 # 打包独立 Windows 客户端
 .\scripts\build-client.ps1
+
+# 重编译并重启客户端（推荐）
+.\scripts\rebuild.ps1
+# 或双击 scripts\rebuild.bat
 ```
 
 独立客户端：
@@ -311,7 +315,7 @@ D:\AgentBoard\integrations\opencode-api-doctor\
 #### 新建
 
 1. 点击 **新建 Agent**。
-2. 可选：从模板开始（`bw-fe`、`bw-fe-review`、`bw-fe-i18n`、`api-doctor`）。
+2. 可选：从模板开始（`bw-fe`、`bw-ui`、`bw-fe-review`、`bw-fe-i18n`、`api-doctor`）。
 3. 填写：
    - **Agent ID**：小写字母、数字、`-`、`_`、`/`、`.`，不能以 `/` 开头；
    - **作用域**：全局或项目级；
@@ -319,6 +323,10 @@ D:\AgentBoard\integrations\opencode-api-doctor\
    - **描述**：一句话说明职责；
    - **关联 Skills**：可多选；
    - **模式**：`primary` / `subagent` / `all`；
+   - **能力**：`ui` / `api` / `debug` / `test` / `review` / `i18n` / `release`；
+   - **触发规则**：每行一个正则，用于生成 `agent-routes.json`；
+   - **允许 / 禁止路径**：每行一个 glob，作为权限和范围提示；
+   - **负责人 / 版本**：便于变更追踪；
    - **权限规则**：`action` + `resource` + `effect`（allow / ask / deny）；
    - **System Prompt**：Markdown 正文。
 4. 点击 **AI 生成 / 优化** 可根据描述和关联 Skills 生成正文。生成复用本机 OpenCode 的 `plan` agent 和当前模型；生成过程可在“查看”里看原始输出。
@@ -342,6 +350,46 @@ D:\AgentBoard\integrations\opencode-api-doctor\
 - 编辑会重新读取当前文件；
 - 删除前会先备份；
 - 关联的 Skill 不存在时，保存会移除失效引用并提示。
+
+#### 自动路由
+
+`agent-router` 插件会根据输入自动切换当前 Agent：
+
+- 接口 / swagger 任务 → `bw-api`；
+- UI 图 / 设计稿 / 页面 UI / UI bug → `bw-ui`；
+- 接口报错 / 截图 / OCR → `api-doctor`；
+- 同时出现 UI 和接口报错时，优先 `api-doctor`；
+- 只有图片、没有文字时保持当前 Agent。
+
+路由表由 Agent Profile 的 `triggers` 自动生成到 `D:\AgentBoardData\agent-routes.json`；文件缺失或非法时使用内置规则。修改后先跑 `node scripts\test-agent-router.mjs`，再重启 OpenCode 或新开会话生效。
+
+#### 路由预览
+
+Agents 页点击 **路由预览**，输入一段需求，例如“根据这张 UI 图实现订单列表页面”：
+
+- 显示命中的 Agent、命中原因；
+- 显示其他候选 Agent 是未命中、被拦截，还是当前项目不可用；
+- 有多个 Agent 同时命中时，直接提示路由冲突。
+
+预览只读，不会执行任务，也不会切换 Agent。
+
+#### 最近路由
+
+Agents 页点击 **最近路由**，查看最近 50 次实际路由决策：
+
+- 时间、输入、命中 Agent、原因；
+- 是否带图片；
+- 用于排查“为什么切到了这个 Agent”。
+
+#### 导出数据
+
+概览页点击 **导出数据**，下载本地备份 zip：
+
+- 包含 `config.json`、`agentboard.db`、`projects/`、`agent-routes.json`；
+- 包含全局 OpenCode 的 `agents / skills / commands / plugins`；
+- 不包含 token、浏览器 profile、截图、日志和测试产物。
+
+适合换机迁移或手动备份。
 
 ### 2.5 第 5 步：管理 Skill
 
@@ -675,7 +723,7 @@ screenshot
 5. 查知识库相似失败、错误签名、已知修复；
 6. 有足够信号时自动保存预检报告；
 7. 把预检结果注入当前 prompt；
-8. 切换当前会话到 `api-doctor` Agent。
+8. 不自己切换 Agent；由 `agent-router` 根据路由表决定是否切到 `api-doctor`。
 
 截图附件在 OCR 后会从 prompt 移除，文本模型也能处理截图。
 
@@ -809,16 +857,33 @@ Skills → 从远程导入
   → 导入后自己审查正文和脚本
 ```
 
+### 3.7 按 UI 图实现页面
+
+```text
+导入 UI 图 + 需求文档
+  → 在 OpenCode 里描述任务，agent-router 自动切到 bw-ui
+  → bw-ui 加载 api-conventions / style-guard
+  → 优先 packages/ui / antd，Tailwind + mock 填充
+  → 在 OpenCode 里执行（AgentBoard 不运行任务）
+  → 回到 AgentBoard：测试用例 / 影响面 / checks / 知识库验证
+```
+
+注意：
+
+- `bw-ui` 当前是 bw-monitor 项目级 Agent；换项目时需要在对应项目创建或复制；
+- UI 设计图和接口报错截图要分开描述，避免 `api-doctor` 误判；
+- 如果输入只有图片没有文字，路由不会自动切换。
+
 ---
 
 ## 4. 页面速查
 
 | 页面 | 入口 | 你在这里做什么 | 关键产物 |
 |---|---|---|---|
-| 概览 | 侧边栏 | 看 OpenCode / 项目 / Agent / Skill / 备份 / Doctor 摘要 | 无 |
+| 概览 | 侧边栏 | 看 OpenCode / 项目 / Agent / Skill / 备份 / Doctor 摘要；导出数据 | 本地备份 zip |
 | 项目 | 侧边栏 | 添加、编辑、移除、切换当前项目 | `projects/<id>/`、`project-overlay.json` |
 | 同步 | 侧边栏 | 扫描差异后，把项目内 Agent / Skill / Command 单向导入 AgentBoard | `migrations/<timestamp>/` |
-| Agents | 侧边栏 | 新建 / 编辑 / 删除 Agent，关联 Skill，校验，保存 | `~/.config/opencode/agents/*.md` 或项目副本 |
+| Agents | 侧边栏 | 新建 / 编辑 / 删除 Agent，关联 Skill，校验，路由预览 / 最近路由 | `~/.config/opencode/agents/*.md` 或项目副本；`agents/*.agentboard.json` |
 | Skills | 侧边栏 | 新建 / AI 生成 / 远程导入 / 编辑 / 删除 Skill | `~/.config/opencode/skills/*/SKILL.md` 或项目副本 |
 | Prompts | 侧边栏 | 片段与 OpenCode 命令、变量、版本历史 | `~/.config/opencode/commands/*.md` 或项目副本 |
 | 调试台 | 侧边栏「验证」或概览 → 用 Edge 自测 | 自动登录、同源巡检、接口报错截图、保存为测试用例 | `logs/browser-lab/<scanId>/`、项目 `.agentboard/browser-lab/` |
@@ -840,16 +905,19 @@ Skills → 从远程导入
 
 ```text
 D:\AgentBoardData\
-├─ projects/<projectId>/agents/     # 项目级 Agent 主副本
+├─ projects/<projectId>/agents/     # 项目级 Agent 主副本 + <id>.agentboard.json
 ├─ projects/<projectId>/skills/     # 项目级 Skill 主副本
 ├─ projects/<projectId>/commands/   # 项目级 Command 主副本
 ├─ project-overlay.json             # 当前项目复制到全局的清单
 ├─ overlay-backups/                 # 被项目级同名文件覆盖的全局文件
 ├─ skill-backups/                   # Skill 删除前备份
 ├─ migrations/                      # 旧项目内配置迁移快照
+├─ agent-routes.json                # 由 Agent Profile 自动生成的路由表
 ├─ backups/                         # Agent / Skill / Command 写入前快照
 ├─ tests/<runId>/                   # 测试执行截图
 ├─ logs/agentboard.log              # 后端日志
+├─ logs/agent-router.log            # 路由文本日志
+├─ logs/agent-routes.jsonl          # 最近路由决策记录
 ├─ logs/opencode-api-doctor.log     # 插件日志
 ├─ logs/browser-lab/<scanId>/       # 巡检报告、scan.log
 ├─ browser-profile/                 # 独立 Edge profile
@@ -1073,6 +1141,15 @@ backend\.venv\Scripts\python.exe -m pytest -q
 - Browser Lab 的账号密码只用于本次巡检，不落盘、不写日志；
 - 知识库入库前会脱敏 JWT / token / password / cookie；
 - 原始 `test_run_events` 仍可能包含敏感字段，注意数据目录权限。
+
+### Q15：Agent 打开后 Prompt 乱码 / 描述为空
+
+通常不是文件内容丢失，而是运行中的客户端读到了缓存或安全软件返回的异常内容：
+
+- 先在 Agents 页点 **刷新**，关闭后重新打开 Agent；
+- 仍异常时，用 Agents 页重新保存，或去 **历史** 回滚到上一次正常版本；
+- 如果反复出现，把 `AgentBoard.exe` 加入安全软件 / DLP 白名单；
+- 尽量不要在 AgentBoard 运行期间用外部编辑器直接改 Agent Markdown。
 
 ---
 

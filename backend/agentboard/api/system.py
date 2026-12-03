@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import FileResponse
+from starlette.background import BackgroundTask
 
 from agentboard.api.deps import get_generation_jobs, get_opencode, get_settings
 from agentboard.config import Settings
@@ -17,6 +20,7 @@ from agentboard.schemas import (
     SkillUpdatePayload,
 )
 from agentboard.services.browser import BrowserError, resolve_executable
+from agentboard.services.export_data import create_backup_zip
 from agentboard.services.generation_jobs import GenerationJobStore
 from agentboard.services.opencode import OpenCodeService
 
@@ -41,6 +45,20 @@ def session(
         "configDir": str(opencode.config_dir()),
         "browserPort": settings.browser_port,
     }
+
+
+@router.get("/export")
+def export_data(
+    settings: Settings = Depends(get_settings),
+    opencode: OpenCodeService = Depends(get_opencode),
+) -> FileResponse:
+    archive, temp_root = create_backup_zip(settings, opencode.config_dir())
+    return FileResponse(
+        path=archive,
+        filename=archive.name,
+        media_type="application/zip",
+        background=BackgroundTask(shutil.rmtree, temp_root, ignore_errors=True),
+    )
 
 
 @router.get("/doctor")

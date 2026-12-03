@@ -9,6 +9,15 @@ export interface ProjectItem {
   active?: boolean;
 }
 
+export interface AgentProfile {
+  capabilities: string[];
+  triggers: string[];
+  allowPaths: string[];
+  denyPaths: string[];
+  owner: string;
+  version: string;
+}
+
 export interface AgentSummary {
   id: string;
   scope: Scope;
@@ -26,6 +35,7 @@ export interface AgentSummary {
   updatedAt: string;
   owned: boolean;
   validFrontmatter: boolean;
+  profile: AgentProfile;
 }
 
 export interface AgentSkillRef {
@@ -65,6 +75,7 @@ export interface AgentDetail {
   permissions: PermissionRule[];
   skills: AgentSkillOption[];
   missingSkills: AgentSkillRef[];
+  profile: AgentProfile;
   body: string;
   owned: boolean;
 }
@@ -83,7 +94,42 @@ export interface AgentPayload {
   hidden: boolean;
   permissions: PermissionRule[];
   skills?: AgentSkillRef[] | null;
+  profile: AgentProfile;
   body: string;
+}
+
+export interface AgentRouteCandidate {
+  agent: string;
+  label: string;
+  capabilities: string[];
+  mode?: string;
+  matched: boolean;
+  blocked: boolean;
+  available: boolean;
+  reason: string;
+}
+
+export interface AgentRouteConflict {
+  prompt: string;
+  agents: string[];
+}
+
+export interface AgentRoutePreview {
+  query: string;
+  matched: AgentRouteCandidate | null;
+  candidates: AgentRouteCandidate[];
+  conflicts: AgentRouteConflict[];
+}
+
+export interface AgentRouteRecord {
+  at: string;
+  sessionID?: string;
+  text: string;
+  agent: string | null;
+  label?: string;
+  reason: string;
+  image: boolean;
+  candidates?: Array<{ agent: string; blocked: boolean }>;
 }
 
 export interface GenerationLog {
@@ -115,6 +161,7 @@ export interface SaveResult {
   verified: boolean;
   reload: { ok: boolean; output: string };
   agent: AgentDetail;
+  routes?: { ok: boolean; path: string; count: number };
 }
 
 export interface CheckItem {

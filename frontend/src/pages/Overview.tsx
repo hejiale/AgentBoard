@@ -1,8 +1,12 @@
 import { useEffect, useState } from 'react';
-import { Alert, Button, Skeleton, Tag } from 'antd';
-import { ArrowRightOutlined, ReloadOutlined } from '@ant-design/icons';
+import { Alert, App as AntApp, Button, Skeleton, Tag } from 'antd';
+import {
+  ArrowRightOutlined,
+  DownloadOutlined,
+  ReloadOutlined,
+} from '@ant-design/icons';
 import type { SessionBootstrap } from '../api';
-import { api } from '../api';
+import { api, downloadFile } from '../api';
 import type { RouteKey } from '../routes';
 import type { AgentSummary, BackupEntry, DoctorResult, SkillItem } from '../types';
 import PageHeader from '../components/PageHeader';
@@ -22,7 +26,9 @@ const STATUS_DOT: Record<string, string> = {
 };
 
 export default function Overview({ session, onNavigate, onCreateAgent }: Props) {
+  const { message } = AntApp.useApp();
   const [loading, setLoading] = useState(true);
+  const [exporting, setExporting] = useState(false);
   const [agents, setAgents] = useState<AgentSummary[]>([]);
   const [skills, setSkills] = useState<SkillItem[]>([]);
   const [backups, setBackups] = useState<BackupEntry[]>([]);
@@ -56,6 +62,18 @@ export default function Overview({ session, onNavigate, onCreateAgent }: Props) 
   const recent = agents.slice(0, 6);
   const projectAgents = agents.filter((item) => item.scope === 'project').length;
 
+  const exportData = async () => {
+    setExporting(true);
+    try {
+      await downloadFile('/export', 'agentboard-backup.zip');
+      message.success('已导出本地备份');
+    } catch (err) {
+      message.error((err as Error).message);
+    } finally {
+      setExporting(false);
+    }
+  };
+
   return (
     <div>
       <PageHeader
@@ -63,9 +81,18 @@ export default function Overview({ session, onNavigate, onCreateAgent }: Props) 
         title="工作台概览"
         description="管理本机 OpenCode 的全局 Agent 与 Skill；需要时用 Microsoft Edge 打开项目页面做自测。"
         actions={
-          <Button icon={<ReloadOutlined />} onClick={load}>
-            刷新
-          </Button>
+          <>
+            <Button
+              icon={<DownloadOutlined />}
+              loading={exporting}
+              onClick={exportData}
+            >
+              导出数据
+            </Button>
+            <Button icon={<ReloadOutlined />} onClick={load}>
+              刷新
+            </Button>
+          </>
         }
       />
 

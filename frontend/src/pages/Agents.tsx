@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Alert,
   App as AntApp,
   Button,
   Empty,
   Input,
+  Modal,
   Segmented,
   Select,
   Space,
@@ -13,14 +15,22 @@ import {
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
+  ApartmentOutlined,
   DeleteOutlined,
   EditOutlined,
+  HistoryOutlined,
   PlusOutlined,
   ReloadOutlined,
   SearchOutlined,
 } from '@ant-design/icons';
-import { api } from '../api';
-import type { AgentSummary, SaveResult, Scope } from '../types';
+import { api, postJson } from '../api';
+import type {
+  AgentRoutePreview,
+  AgentRouteRecord,
+  AgentSummary,
+  SaveResult,
+  Scope,
+} from '../types';
 import type { SessionBootstrap } from '../api';
 import PageHeader from '../components/PageHeader';
 import AgentDrawer from '../components/AgentDrawer';
@@ -49,6 +59,13 @@ export default function Agents({ session, createSignal }: Props) {
   const [projectFilter, setProjectFilter] = useState<string>('all');
   const [query, setQuery] = useState('');
   const [drawer, setDrawer] = useState<DrawerState>({ open: false });
+  const [routeOpen, setRouteOpen] = useState(false);
+  const [routeText, setRouteText] = useState('');
+  const [routeLoading, setRouteLoading] = useState(false);
+  const [routeResult, setRouteResult] = useState<AgentRoutePreview | null>(null);
+  const [recentOpen, setRecentOpen] = useState(false);
+  const [recentLoading, setRecentLoading] = useState(false);
+  const [recentRoutes, setRecentRoutes] = useState<AgentRouteRecord[]>([]);
 
   const projects = session.projects ?? [];
   const activeProjectId = session.activeProjectId;
@@ -264,6 +281,82 @@ export default function Agents({ session, createSignal }: Props) {
     },
   ];
 
+  const recentColumns: ColumnsType<AgentRouteRecord> = [
+    {
+      title: '时间',
+      dataIndex: 'at',
+      width: 170,
+      render: (value: string) => formatTime(value),
+    },
+    {
+      title: '输入',
+      dataIndex: 'text',
+      ellipsis: true,
+      render: (value: string) => (
+        <span className="ab-code" title={value}>
+          {value}
+        </span>
+      ),
+    },
+    {
+      title: '命中',
+      dataIndex: 'agent',
+      width: 130,
+      render: (value: string | null) =>
+        value ? <span className="ab-code">{value}</span> : <Tag>未命中</Tag>,
+    },
+    {
+      title: '原因',
+      dataIndex: 'reason',
+      width: 140,
+      render: (value: string) => <Tag>{value}</Tag>,
+    },
+    {
+      title: '图片',
+      dataIndex: 'image',
+      width: 70,
+      render: (value: boolean) => (value ? '是' : '否'),
+    },
+  ];
+
+  const loadRecentRoutes = async () => {
+    setRecentLoading(true);
+    try {
+      const data = await api<{ routes: AgentRouteRecord[] }>(
+        '/agents/routes/recent?limit=50',
+      );
+      setRecentRoutes(data.routes);
+    } catch (err) {
+      message.error((err as Error).message);
+    } finally {
+      setRecentLoading(false);
+    }
+  };
+
+  const runRoutePreview = async () => {
+    const text = routeText.trim();
+    if (!text) {
+      message.warning('请输入一段需求描述');
+      return;
+    }
+    setRouteLoading(true);
+    try {
+      const projectId =
+        scope === 'project' && projectFilter !== 'all'
+          ? projectFilter
+          : activeProjectId || null;
+      const result = await postJson<AgentRoutePreview>('/agents/route-preview', {
+        text,
+        projectId,
+      });
+      setRouteResult(result);
+    } catch (err) {
+      message.error((err as Error).message);
+    } finally {
+      setRouteLoading(false);
+    }
+  };
+
   return (
     <div>
       <PageHeader
@@ -272,6 +365,24 @@ export default function Agents({ session, createSignal }: Props) {
         description="直接编辑 OpenCode 的 Markdown Agent。保存时自动备份、写入、reload 并校验可见性。"
         actions={
           <>
+            <Button
+              icon={<HistoryOutlined />}
+              onClick={() => {
+                setRecentOpen(true);
+                void loadRecentRoutes();
+              }}
+            >
+              最近路由
+            </Button>
+            <Button
+              icon={<ApartmentOutlined />}
+              onClick={() => {
+                setRouteResult(null);
+                setRouteOpen(true);
+              }}
+            >
+              路由预览
+            </Button>
             <Button icon={<ReloadOutlined />} onClick={load}>
               刷新
             </Button>
@@ -373,6 +484,132 @@ export default function Agents({ session, createSignal }: Props) {
         onClose={() => setDrawer({ open: false })}
         onSaved={onSaved}
       />
+
+      <Modal
+        open={routeOpen}
+        title="路由预览"
+        width={760}
+        onCancel={() => setRouteOpen(false)}
+        footer={
+          <Space>
+            <Button onClick={() => setRouteOpen(false)}>关闭</Button>
+            <Button type="primary" loading={routeLoading} onClick={runRoutePreview}>
+              预览
+            </Button>
+          </Space>
+        }
+      >
+        <Input.TextArea
+          rows={4}
+          value={routeText}
+          onChange={(event) => setRouteText(event.target.value)}
+          placeholder="例如：根据这张 UI 图实现订单列表页面，优先用 packages/ui 和 mock 数据"
+        />
+        <div className="mt-2 text-[11px] text-muted">
+          只读预览，不会执行任务，也不会切换 Agent。
+        </div>
+        {routeResult && (
+          <div className="mt-4 space-y-3">
+            <Alert
+              type={routeResult.matched ? 'success' : 'warning'}
+              showIcon
+              message={
+                routeResult.matched
+                  ? `命中 ${routeResult.matched.agent}`
+                  : '没有命中任何 Agent'
+              }
+              description={
+                routeResult.matched?.reason ??
+                '请检查 Agent 的 triggers，或补充更明确的需求描述。'
+              }
+            />
+            <div className="space-y-2">
+              {(routeResult.candidates ?? []).map((item) => {
+                const state = !item.available
+                  ? '当前项目不可用'
+                  : item.blocked
+                    ? '被拦截'
+                    : item.matched
+                      ? '命中'
+                      : '未命中';
+                const color = !item.available
+                  ? 'default'
+                  : item.blocked
+                    ? 'orange'
+                    : item.matched
+                      ? 'green'
+                      : 'default';
+                return (
+                  <div
+                    key={item.agent}
+                    className="rounded-lg border border-line bg-white/60 px-3 py-2"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="ab-code text-[12px]">{item.agent}</span>
+                      {(item.capabilities ?? []).map((capability) => (
+                        <Tag key={capability} variant="filled">
+                          {capability}
+                        </Tag>
+                      ))}
+                      <Tag color={color}>{state}</Tag>
+                    </div>
+                    <div className="mt-1 text-[11px] text-muted">{item.label}</div>
+                    <div className="mt-1 text-[11px] text-muted">{item.reason}</div>
+                  </div>
+                );
+              })}
+            </div>
+            {(routeResult.conflicts ?? []).length > 0 && (
+              <Alert
+                type="warning"
+                showIcon
+                message={`检测到 ${routeResult.conflicts.length} 个路由冲突`}
+                description={
+                  <ul className="mb-0 pl-4">
+                    {routeResult.conflicts.map((conflict) => (
+                      <li key={`${conflict.prompt}:${conflict.agents.join(',')}`}>
+                        「{conflict.prompt}」同时命中 {conflict.agents.join(' / ')}
+                      </li>
+                    ))}
+                  </ul>
+                }
+              />
+            )}
+          </div>
+        )}
+      </Modal>
+
+      <Modal
+        open={recentOpen}
+        title="最近路由"
+        width={920}
+        onCancel={() => setRecentOpen(false)}
+        footer={
+          <Space>
+            <Button loading={recentLoading} onClick={loadRecentRoutes}>
+              刷新
+            </Button>
+            <Button type="primary" onClick={() => setRecentOpen(false)}>
+              关闭
+            </Button>
+          </Space>
+        }
+      >
+        <div className="mb-3 text-[11px] text-muted">
+          记录最近 50 次实际路由决策；只读，不会执行任务。
+        </div>
+        <Table<AgentRouteRecord>
+          rowKey={(record, index) =>
+            `${record.at}:${record.sessionID ?? ''}:${index ?? 0}`
+          }
+          columns={recentColumns}
+          dataSource={recentRoutes}
+          loading={recentLoading}
+          size="small"
+          pagination={{ pageSize: 10, hideOnSinglePage: true }}
+          locale={{ emptyText: '还没有路由记录' }}
+        />
+      </Modal>
     </div>
   );
 }

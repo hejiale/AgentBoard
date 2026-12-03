@@ -63,6 +63,36 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   return data as T;
 }
 
+export async function downloadFile(path: string, fallbackName: string): Promise<void> {
+  const headers = new Headers();
+  if (token) {
+    headers.set('x-agentboard-token', token);
+  }
+  const response = await fetch(`/api${path}`, { headers });
+  if (!response.ok) {
+    const text = await response.text();
+    let detail = text;
+    try {
+      detail = (JSON.parse(text) as { detail?: string }).detail || text;
+    } catch {
+      // keep raw text
+    }
+    throw new ApiError(detail || `${response.status} ${response.statusText}`);
+  }
+  const disposition = response.headers.get('content-disposition') || '';
+  const filename =
+    disposition.match(/filename="?([^";]+)"?/)?.[1] || fallbackName;
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
+}
+
 export function postJson<T>(path: string, body: unknown): Promise<T> {
   return api<T>(path, { method: 'POST', body: JSON.stringify(body) });
 }

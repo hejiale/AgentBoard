@@ -16,6 +16,20 @@ from pathlib import Path
 from typing import Any
 
 from agentboard.config import Settings
+from agentboard.services.agent_profiles import (
+    build_route_table,
+    default_profile,
+    delete_profile,
+    normalize_profile,
+    profile_path,
+    prompt_warnings,
+    read_profile,
+    read_route_log,
+    route_preview,
+    validate_profile,
+    write_profile,
+    write_route_table,
+)
 from agentboard.services.agent_skills import (
     append_skills_block,
     merge_skill_permissions,
@@ -27,6 +41,8 @@ from agentboard.services.backup import BackupStore
 from agentboard.services.frontmatter import agent_meta, dump_agent_markdown, split_frontmatter
 from agentboard.services.project_sync import (
     apply_project_sync,
+)
+from agentboard.services.project_sync import (
     preview_project_sync as preview_project_sync_files,
 )
 from agentboard.services.skills import (
@@ -663,7 +679,9 @@ class OpenCodeService:
         previous = self.settings.active_project_id
         if previous == project_id:
             self._apply_overlay(project_id, adopt)
-            return self.reload(project_id)
+            result = self.reload(project_id)
+            self._rebuild_routes_best_effort()
+            return result
         self.settings.set_active_project(project_id)
         try:
             self._apply_overlay(project_id, adopt)
@@ -681,6 +699,7 @@ class OpenCodeService:
             raise
         if not result.get("ok"):
             log.warning("project switch reload failed: %s", result.get("output", ""))
+        self._rebuild_routes_best_effort()
         return result
 
     def handle_project_removed(self, project_id: str) -> dict[str, Any] | None:
@@ -691,11 +710,15 @@ class OpenCodeService:
             if remaining:
                 try:
                     self._apply_overlay(remaining)
-                    return self.reload(remaining)
+                    result = self.reload(remaining)
+                    self._rebuild_routes_best_effort()
+                    return result
                 except Exception as exc:  # noqa: BLE001
                     log.warning("overlay after project removal failed: %s", exc)
                     return {"ok": False, "output": str(exc)}
-            return self.reload()
+            result = self.reload()
+            self._rebuild_routes_best_effort()
+            return result
         return None
 
     def sync_all_projects(
@@ -756,6 +779,7 @@ class OpenCodeService:
                 log.warning("overlay after sync failed: %s", exc)
                 reload_result = {"ok": False, "output": str(exc)}
         self._project_state_ready = False
+        self._rebuild_routes_best_effort()
 
         return {
             "ok": all(item["ok"] for item in results),
@@ -1043,6 +1067,7 @@ class OpenCodeService:
                         ),
                         "owned": self._is_owned(owned, scope, agent_id, project_id),
                         "validFrontmatter": had_frontmatter,
+                        "profile": read_profile(path),
                     }
                 )
         result.sort(
@@ -1084,6 +1109,7 @@ class OpenCodeService:
             "permissions": meta.get("permissions") or [],
             "skills": linked,
             "missingSkills": missing,
+            "profile": read_profile(path),
             "body": clean_body.strip(),
             "owned": self._is_owned(
                 self.backups.owned(), scope, agent_id, project["id"] if project else None
@@ -1104,6 +1130,64 @@ class OpenCodeService:
             self._models = []
         self._models_at = now
         return self._models
+
+    def _route_agent_items(
+        self,
+        exclude: tuple[str, str | None, str] | None = None,
+    ) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = []
+        for item in self.list_agents():
+            key = (item["scope"], item.get("projectId"), item["id"])
+            if exclude and key == exclude:
+                continue
+            items.append(
+                {
+                    "id": item["id"],
+                    "description": item["description"],
+                    "scope": item["scope"],
+                    "projectId": item.get("projectId"),
+                    "mode": item.get("mode") or "primary",
+                    "profile": item.get("profile") or default_profile(),
+                }
+            )
+        return items
+
+    def _available_agent_ids(self, project_id: str | None = None) -> set[str]:
+        target = project_id or self.settings.active_project_id
+        if not target:
+            return {
+                item["id"]
+                for item in self.list_agents()
+                if item["scope"] == "global" and item.get("mode") != "subagent"
+            }
+        return {
+            item["id"]
+            for item in self.list_agents()
+            if item.get("mode") != "subagent"
+            and (item["scope"] == "global" or item.get("projectId") == target)
+        }
+
+    def rebuild_agent_routes(self) -> dict[str, Any]:
+        routes = build_route_table(self._route_agent_items())
+        target = write_route_table(self.settings.home, routes)
+        return {"ok": True, "path": str(target), "count": len(routes)}
+
+    def _rebuild_routes_best_effort(self) -> None:
+        try:
+            self.rebuild_agent_routes()
+        except Exception as exc:  # noqa: BLE001 - route table must not block project switch
+            log.warning("agent route rebuild failed: %s", exc)
+
+    def preview_agent_route(
+        self,
+        text: str,
+        project_id: str | None = None,
+    ) -> dict[str, Any]:
+        items = self._route_agent_items()
+        return route_preview(text, items, self._available_agent_ids(project_id))
+
+    def recent_agent_routes(self, limit: int = 50) -> list[dict[str, Any]]:
+        return read_route_log(self.settings.home, limit)
 
     def preview_agent(self, payload: dict[str, Any]) -> dict[str, Any]:
         project_id = self._resolve_project_id(payload["scope"], payload.get("projectId"))
@@ -1131,13 +1215,26 @@ class OpenCodeService:
             payload["scope"], project_id, selected, strict=True
         )
 
+        profile_payload = payload.get("profile")
+        if profile_payload is None:
+            profile = read_profile(state_path) if state_path.exists() else default_profile()
+        else:
+            profile = normalize_profile(profile_payload)
         meta = agent_meta(payload)
         meta["permissions"] = merge_skill_permissions(
             meta.get("permissions") or [], old_items, skills
         )
         body = append_skills_block(clean_body, skills)
         warnings = self._warnings(
-            payload, existing, permissions=meta["permissions"], skills=skills
+            payload,
+            existing,
+            permissions=meta["permissions"],
+            skills=skills,
+            profile=profile,
+            body=clean_body,
+            other_agents=self._route_agent_items(
+                exclude=(payload["scope"], project_id, payload["id"])
+            ),
         )
         if moving and old_scope and not self._is_owned(
             self.backups.owned(), old_scope, payload["id"], old_project_id
@@ -1151,6 +1248,7 @@ class OpenCodeService:
             "exists": existing,
             "warnings": warnings,
             "skills": skills,
+            "profile": profile,
         }
 
     def _warnings(
@@ -1160,6 +1258,9 @@ class OpenCodeService:
         *,
         permissions: list[dict[str, Any]] | None = None,
         skills: list[dict[str, Any]] | None = None,
+        profile: dict[str, Any] | None = None,
+        body: str | None = None,
+        other_agents: list[dict[str, Any]] | None = None,
     ) -> list[str]:
         warnings: list[str] = []
         agent_id = payload["id"]
@@ -1177,10 +1278,30 @@ class OpenCodeService:
         effective_permissions = (
             permissions if permissions is not None else payload.get("permissions") or []
         )
+        effects: dict[tuple[str, str], set[str]] = {}
         for rule in effective_permissions:
-            if rule.get("action") == "*" and rule.get("effect") == "allow":
+            action = str(rule.get("action") or "")
+            resource = str(rule.get("resource") or "*")
+            effect = str(rule.get("effect") or "allow")
+            effects.setdefault((action, resource), set()).add(effect)
+            broad = resource in {"*", "**", "/**", "**/*"}
+            if effect != "allow" or not broad:
+                continue
+            if action == "*":
                 warnings.append("存在 action=* / effect=allow 的全权限规则，等同于放开所有工具")
-                break
+            elif action == "shell":
+                warnings.append(
+                    "存在 shell 全命令放行规则，建议改为 ask 或只允许 package.json 已有脚本"
+                )
+            elif action in {"edit", "write"}:
+                warnings.append(
+                    "存在 edit/write 全仓库放行规则，建议用 allowPaths/denyPaths 或缩小到具体目录"
+                )
+        for (action, resource), values in effects.items():
+            if "allow" in values and "deny" in values:
+                warnings.append(
+                    f"权限冲突：{action} / {resource} 同时存在 allow 和 deny 规则"
+                )
         for skill in skills or []:
             runtime_id = skill["runtimeId"]
             effect = skill_permission_effect(effective_permissions, runtime_id)
@@ -1193,6 +1314,10 @@ class OpenCodeService:
                     f"Skill {runtime_id} 没有英文 description，OpenCode 不会自动展示，"
                     "需要依赖 prompt 显式指定"
                 )
+        if profile is not None:
+            warnings.extend(validate_profile(agent_id, profile, other_agents or []))
+        if body:
+            warnings.extend(prompt_warnings(body))
         if len((payload.get("body") or "").strip()) < 20:
             warnings.append("system prompt 过短，生成的 Agent 可能缺少必要约束")
         return warnings
@@ -1229,9 +1354,13 @@ class OpenCodeService:
         owned_key = self._owned_key(scope, agent_id, project_id)
         project = self.settings.project_by_id(project_id) if scope == "project" else None
         label = f"{project['name']}:{agent_id}" if project else f"global:{agent_id}"
-        snapshot_paths = [target]
+        target_profile = profile_path(target)
+        old_profile = profile_path(old_target) if moving and old_target is not None else None
+        snapshot_paths = [target, target_profile]
         if moving and old_target is not None:
             snapshot_paths.append(old_target)
+        if old_profile is not None:
+            snapshot_paths.append(old_profile)
         snapshot = self.backups.snapshot(
             snapshot_paths,
             "save-agent",
@@ -1257,6 +1386,9 @@ class OpenCodeService:
             tmp = target.with_name(target.name + ".agentboard.tmp")
             tmp.write_text(preview["markdown"], encoding="utf-8", newline="\n")
             os.replace(tmp, target)
+            write_profile(target, preview.get("profile") or {})
+            if old_profile is not None and old_profile != target_profile:
+                old_profile.unlink(missing_ok=True)
 
             if scope == "project" and active:
                 reload_result = self.activate_project(project_id, adopt=False)
@@ -1293,14 +1425,22 @@ class OpenCodeService:
             if (old_scope, old_key) != (scope, owned_key):
                 self.backups.unmark_owned(old_scope, old_key)
 
+        warnings = list(preview["warnings"])
+        try:
+            route_result = self.rebuild_agent_routes()
+        except Exception as exc:  # noqa: BLE001 - route rebuild should not undo the save
+            route_result = {"ok": False, "path": "", "count": 0}
+            warnings.append(f"路由表生成失败：{exc}")
+
         return {
             "ok": True,
             "agent": self.get_agent(agent_id, scope, project_id),
             "skills": preview.get("skills") or [],
             "path": str(target),
             "backupId": snapshot["id"],
-            "warnings": preview["warnings"],
+            "warnings": warnings,
             "reload": reload_result,
+            "routes": route_result,
             "verified": active,
         }
 
@@ -1310,7 +1450,8 @@ class OpenCodeService:
         self.ensure_project_state()
         project_id = self._resolve_project_id(scope, project_id)
         target = self._target(agent_id, scope, project_id)
-        if not target.exists():
+        profile_target = profile_path(target)
+        if not target.exists() and not profile_target.exists():
             raise ValueError(f"Agent 不存在: {scope}:{agent_id}")
         if scope == "global":
             overlay_agents, _ = self._overlay_managed()
@@ -1321,8 +1462,11 @@ class OpenCodeService:
         owned_key = self._owned_key(scope, agent_id, project_id)
         project = self.settings.project_by_id(project_id) if scope == "project" else None
         label = f"{project['name']}:{agent_id}" if project else f"global:{agent_id}"
-        snapshot = self.backups.snapshot([target], "delete-agent", label)
-        target.unlink()
+        snapshot = self.backups.snapshot(
+            [target, profile_target], "delete-agent", label
+        )
+        target.unlink(missing_ok=True)
+        delete_profile(target)
         self.backups.unmark_owned(scope, owned_key)
         active = scope == "global" or self.settings.active_project_id == project_id
         try:
@@ -1338,11 +1482,19 @@ class OpenCodeService:
                 except Exception:  # noqa: BLE001
                     pass
             raise
+        warnings: list[str] = []
+        try:
+            route_result = self.rebuild_agent_routes()
+        except Exception as exc:  # noqa: BLE001 - deletion already succeeded
+            route_result = {"ok": False, "path": "", "count": 0}
+            warnings.append(f"路由表生成失败：{exc}")
         return {
             "ok": True,
             "backupId": snapshot["id"],
             "reload": reload_result,
             "stillVisible": self._agent_visible(agent_id, project_id) if active else False,
+            "routes": route_result,
+            "warnings": warnings,
         }
 
     def _agent_visible(self, agent_id: str, project_id: str | None = None) -> bool:

@@ -37,7 +37,7 @@ class AgentSkillRef(BaseModel):
         return "/".join(parts)
 
     @model_validator(mode="after")
-    def _check_scope(self) -> "AgentSkillRef":
+    def _check_scope(self) -> AgentSkillRef:
         if self.scope == "global" and self.projectId:
             raise ValueError("全局 Skill 不能带 projectId")
         if self.scope == "project" and not self.projectId:
@@ -55,6 +55,15 @@ class AgentGeneratePayload(BaseModel):
     body: str | None = Field(default=None, max_length=200_000)
 
 
+class AgentProfile(BaseModel):
+    capabilities: list[str] = Field(default_factory=list)
+    triggers: list[str] = Field(default_factory=list)
+    allowPaths: list[str] = Field(default_factory=list)
+    denyPaths: list[str] = Field(default_factory=list)
+    owner: str = ""
+    version: str = "1.0.0"
+
+
 class AgentPayload(BaseModel):
     id: str
     scope: Literal["global", "project"] = "global"
@@ -69,6 +78,7 @@ class AgentPayload(BaseModel):
     hidden: bool = False
     permissions: list[PermissionRule] = Field(default_factory=list)
     skills: list[AgentSkillRef] | None = None
+    profile: AgentProfile | None = None
     body: str = Field(min_length=1)
 
     @field_validator("id")
@@ -95,6 +105,11 @@ class AgentPayload(BaseModel):
 
 class AgentPreview(AgentPayload):
     body: str = ""
+
+
+class RoutePreviewPayload(BaseModel):
+    text: str = Field(min_length=1, max_length=5000)
+    projectId: str | None = None
 
 
 class SkillPayload(BaseModel):
