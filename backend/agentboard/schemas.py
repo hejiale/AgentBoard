@@ -148,6 +148,25 @@ class SkillUpdatePayload(BaseModel):
         return value
 
 
+class SkillRepairPayload(BaseModel):
+    scope: Literal["global", "project"] = "global"
+    projectId: str | None = None
+    dir: str
+
+    @field_validator("dir")
+    @classmethod
+    def _check_dir(cls, value: str) -> str:
+        value = value.strip()
+        if not SKILL_DIR_RE.match(value) or value in {".", ".."}:
+            raise ValueError("目录只能包含字母、数字、点、下划线、短横线，且不能以特殊字符开头")
+        return value
+
+
+class SkillRepairAllPayload(BaseModel):
+    scope: Literal["global", "project"] | None = None
+    projectId: str | None = None
+
+
 class SkillGeneratePayload(BaseModel):
     name: str | None = Field(default=None, max_length=120)
     description: str | None = Field(default=None, max_length=1000)

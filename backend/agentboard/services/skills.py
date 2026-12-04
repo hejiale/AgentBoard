@@ -6,10 +6,12 @@ is executed, and archives are extracted with explicit path/size guards.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import tarfile
 import tempfile
+import time
 import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -22,7 +24,7 @@ import httpx
 import yaml
 
 from agentboard.services.frontmatter import split_frontmatter
-from agentboard.services.text_clean import strip_control_chars
+from agentboard.services.text_clean import looks_corrupted, strip_control_chars
 
 MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024
 MAX_UNCOMPRESSED_BYTES = 40 * 1024 * 1024
@@ -89,8 +91,35 @@ def description_zh_of(meta: dict[str, Any]) -> str:
     return ""
 
 
+def read_skill_bytes(path: Path) -> bytes:
+    """Read a skill file without trusting stale Windows stream-size metadata.
+
+    On Windows a file written by another process can briefly report a
+    ``:$DATA`` stream larger than its logical size.  ``Path.read_bytes`` then
+    occasionally returns the extra allocated-but-uninitialised tail, which
+    decodes as replacement characters.  Reading in chunks and trimming to the
+    logical file size keeps the real content and drops that stale tail.
+    """
+
+    chunks: list[bytes] = []
+    with path.open("rb") as handle:
+        while True:
+            chunk = handle.read(256 * 1024)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    data = b"".join(chunks)
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return data
+    if size >= 0 and len(data) > size:
+        return data[:size]
+    return data
+
+
 def read_skill_text(path: Path) -> str:
-    data = path.read_bytes()
+    data = read_skill_bytes(path)
     for encoding in ("utf-8-sig", "utf-8", "gb18030"):
         try:
             return strip_control_chars(data.decode(encoding))
@@ -104,6 +133,21 @@ def read_skill_markdown(path: Path) -> tuple[dict[str, Any], str]:
     return meta, body
 
 
+def read_skill_document(
+    path: Path,
+) -> tuple[dict[str, Any], str, bool, bool]:
+    """Return ``(frontmatter, body, had_frontmatter, corrupted)``.
+
+    ``corrupted`` marks the replacement-character pattern produced when a
+    broken file stream is decoded as UTF-8.  Callers use it to warn instead of
+    silently showing (or saving) garbage.
+    """
+
+    text = read_skill_text(path)
+    meta, body, had_frontmatter = split_frontmatter(text)
+    return meta, body, had_frontmatter, looks_corrupted(text)
+
+
 def build_skill_markdown(meta: dict[str, Any], body: str) -> str:
     frontmatter = yaml.safe_dump(
         meta,
@@ -115,7 +159,29 @@ def build_skill_markdown(meta: dict[str, Any], body: str) -> str:
 
 
 def write_skill_markdown(path: Path, meta: dict[str, Any], body: str) -> None:
-    path.write_text(build_skill_markdown(meta, body), encoding="utf-8", newline="\n")
+    """Atomically replace a skill file with a clean, fully written stream."""
+
+    text = build_skill_markdown(meta, body)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
+    )
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+        for attempt in range(6):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if attempt == 5:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
+    finally:
+        try:
+            tmp.unlink()
+        except FileNotFoundError:
+            pass
 
 
 def default_skill_dir(meta: dict[str, Any], source_dir: str) -> str:

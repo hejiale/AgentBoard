@@ -49,6 +49,7 @@ from agentboard.services.skills import (
     COPY_IGNORE,
     default_skill_dir,
     description_zh_of,
+    read_skill_document,
     read_skill_markdown,
     remote_skill,
     validate_dir_name,
@@ -580,7 +581,75 @@ class OpenCodeService:
         for change in result["changes"]:
             if change["status"] in {"new", "modified"}:
                 by_kind[change["kind"]] = by_kind.get(change["kind"], 0) + 1
-        return {**result, **by_kind}
+        repaired, corrupted = self._normalize_synced_skills(
+            (result.get("preview") or {}).get("changes") or result["changes"]
+        )
+        return {
+            **result,
+            **by_kind,
+            "repairedSkills": repaired,
+            "corruptedSkills": corrupted,
+        }
+
+    def _normalize_synced_skills(
+        self, changes: list[dict[str, Any]]
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Re-write freshly synced skills whose copied file stream reads broken.
+
+        A Windows file written by another process can expose an oversized
+        ``:$DATA`` stream.  Copying it preserves that state, and the running
+        client then reads uninitialised bytes and shows garbage.  If the
+        project source still reads cleanly, rewrite the copied file from it so
+        the stream is truncated and the UI shows the real body again.
+        """
+
+        repaired: list[dict[str, Any]] = []
+        corrupted: list[dict[str, Any]] = []
+        for change in changes:
+            if change.get("kind") != "skills":
+                continue
+            if change.get("status") == "deleted":
+                continue
+            target_file = Path(change["target"]) / "SKILL.md"
+            if not target_file.is_file():
+                continue
+            try:
+                _, _, _, target_corrupted = read_skill_document(target_file)
+            except OSError:
+                target_corrupted = True
+            if not target_corrupted:
+                continue
+
+            source = Path(change["source"]) / "SKILL.md" if change.get("source") else None
+            fixed = False
+            backup_id = ""
+            if source is not None and source.is_file():
+                try:
+                    meta, body, _, source_corrupted = read_skill_document(source)
+                except OSError:
+                    source_corrupted = True
+                if not source_corrupted and body.strip():
+                    try:
+                        snapshot = self.backups.snapshot(
+                            [target_file],
+                            "sync-repair-skill",
+                            f"sync:{change.get('name')}",
+                        )
+                        write_skill_markdown(target_file, meta, body)
+                        fixed = True
+                        backup_id = str(snapshot["id"])
+                    except Exception:  # noqa: BLE001 - keep syncing other skills
+                        fixed = False
+            entry = {
+                "name": change.get("name"),
+                "path": str(target_file),
+                "backupId": backup_id or None,
+            }
+            if fixed:
+                repaired.append(entry)
+            else:
+                corrupted.append(entry)
+        return repaired, corrupted
 
     def preview_project_sync(self, project_id: str | None = None) -> dict[str, Any]:
         project = self.require_project(project_id)
@@ -619,7 +688,7 @@ class OpenCodeService:
             backup_id = str(backup["id"])
         changed = any(
             result["counts"].get(key, 0) for key in ("new", "modified", "deleted")
-        )
+        ) or bool(result.get("repairedSkills"))
         reload_result = None
         if project["id"] == self.settings.active_project_id and (
             changed or not self._overlay_consistent(project["id"])
@@ -643,6 +712,8 @@ class OpenCodeService:
             "counts": result["counts"],
             "changes": result["changes"],
             "preview": result["preview"],
+            "repairedSkills": result.get("repairedSkills") or [],
+            "corruptedSkills": result.get("corruptedSkills") or [],
             "reload": reload_result,
         }
 
@@ -749,6 +820,8 @@ class OpenCodeService:
                     skills=result["skills"],
                     commands=result["commands"],
                     counts=result["counts"],
+                    repairedSkills=result.get("repairedSkills") or [],
+                    corruptedSkills=result.get("corruptedSkills") or [],
                 )
                 restore_files = result.get("restoreFiles") or []
                 if restore_files:
@@ -761,7 +834,7 @@ class OpenCodeService:
                 if any(
                     result["counts"].get(key, 0)
                     for key in ("new", "modified", "deleted")
-                ):
+                ) or result.get("repairedSkills"):
                     changed_projects.add(project["id"])
             except Exception as exc:  # noqa: BLE001
                 entry["ok"] = False
@@ -788,6 +861,16 @@ class OpenCodeService:
             "agents": sum(item["agents"] for item in results),
             "skills": sum(item["skills"] for item in results),
             "commands": sum(item["commands"] for item in results),
+            "repairedSkills": [
+                {"projectId": item["id"], **entry}
+                for item in results
+                for entry in item.get("repairedSkills") or []
+            ],
+            "corruptedSkills": [
+                {"projectId": item["id"], **entry}
+                for item in results
+                for entry in item.get("corruptedSkills") or []
+            ],
             "activeProjectId": active,
             "reload": reload_result,
         }
@@ -1698,9 +1781,9 @@ class OpenCodeService:
                     continue
                 seen.add(key)
                 try:
-                    meta, _ = read_skill_markdown(path)
+                    meta, _, had_frontmatter, corrupted = read_skill_document(path)
                 except OSError:
-                    meta = {}
+                    meta, had_frontmatter, corrupted = {}, False, True
                 result.append(
                     {
                         "id": str(meta.get("name") or rel),
@@ -1714,6 +1797,8 @@ class OpenCodeService:
                         "path": str(path),
                         "description": str(meta.get("description") or ""),
                         "descriptionZh": description_zh_of(meta),
+                        "validFrontmatter": had_frontmatter,
+                        "corrupted": corrupted,
                     }
                 )
         result.sort(
@@ -1776,7 +1861,7 @@ class OpenCodeService:
         skill_file = target / "SKILL.md"
         if not skill_file.is_file():
             raise ValueError(f"Skill 不存在：{scope}:{dir_name}")
-        meta, body = read_skill_markdown(skill_file)
+        meta, body, had_frontmatter, corrupted = read_skill_document(skill_file)
         return {
             "id": str(meta.get("name") or dir_name),
             "dir": dir_name,
@@ -1786,6 +1871,8 @@ class OpenCodeService:
             "description": str(meta.get("description") or ""),
             "descriptionZh": description_zh_of(meta),
             "body": body.strip(),
+            "validFrontmatter": had_frontmatter,
+            "corrupted": corrupted,
         }
 
     def update_skill(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1806,6 +1893,11 @@ class OpenCodeService:
         body = str(payload.get("body") or "").strip()
         if not body:
             raise ValueError("请填写 SKILL.md 正文")
+        if looks_corrupted(body):
+            raise ValueError(
+                "正文疑似乱码（文件读取异常）。请先点「尝试修复」重新读取，"
+                "或从历史备份恢复后再保存，避免把乱码写回文件。"
+            )
         name = str(payload.get("name") or dir_name).strip() or dir_name
         description = str(payload.get("description") or "").strip()
         description_zh = str(payload.get("descriptionZh") or "").strip()
@@ -1850,6 +1942,213 @@ class OpenCodeService:
             "backupId": snapshot["id"],
             "reload": reload_result,
             "verified": active or scope == "global",
+        }
+
+    def _skill_repair_candidates(
+        self,
+        scope: str,
+        project_id: str | None,
+        dir_name: str,
+        skill_file: Path,
+    ) -> list[tuple[str, Path]]:
+        """Known-good copies to repair a skill whose current file reads broken."""
+
+        candidates: list[tuple[str, Path]] = [("current", skill_file)]
+        if scope == "project":
+            project = self.require_project(project_id)
+            roots = (
+                ("project", Path(project["path"]) / "skills"),
+                ("project-opencode", Path(project["path"]) / ".opencode" / "skills"),
+            )
+            for label, root in roots:
+                candidates.append((label, root / dir_name / "SKILL.md"))
+        candidates.append(("global", self.config_dir() / "skills" / dir_name / "SKILL.md"))
+
+        for entry in self.backups.list():
+            for record in entry.get("files") or []:
+                snapshot = record.get("snapshot")
+                if not snapshot:
+                    continue
+                recorded = Path(str(record.get("path") or ""))
+                try:
+                    same_file = recorded.resolve() == skill_file.resolve()
+                    same_dir = skill_file.parent.resolve() == recorded.resolve()
+                except OSError:
+                    same_file = same_dir = False
+                if not (same_file or same_dir):
+                    continue
+                snapshot_path = Path(str(snapshot))
+                candidate = (
+                    snapshot_path / "SKILL.md" if snapshot_path.is_dir() else snapshot_path
+                )
+                candidates.append((f"backup:{entry.get('id')}", candidate))
+        return candidates
+
+    def _resolve_skill_scope(
+        self, scope: str, project_id: str | None
+    ) -> str | None:
+        if scope == "project":
+            return self._resolve_project_id(scope, project_id)
+        if scope == "global":
+            return None
+        raise ValueError(f"未知的 Skill 作用域：{scope}")
+
+    def _repair_skill_file(
+        self, scope: str, project_id: str | None, dir_name: str
+    ) -> dict[str, Any]:
+        """Rewrite one skill from the first clean copy; the caller reloads once."""
+
+        dir_name = validate_dir_name(dir_name)
+        _, target = self._skill_target(dir_name, scope, project_id)
+        skill_file = target / "SKILL.md"
+        if not skill_file.is_file():
+            raise ValueError(f"Skill 不存在：{scope}:{dir_name}")
+
+        chosen: tuple[str, dict[str, Any], str] | None = None
+        checked: list[str] = []
+        for label, candidate in self._skill_repair_candidates(
+            scope, project_id, dir_name, skill_file
+        ):
+            if not candidate.is_file():
+                continue
+            checked.append(label)
+            try:
+                meta, body, _, corrupted = read_skill_document(candidate)
+            except OSError:
+                continue
+            if body.strip() and not corrupted:
+                chosen = (label, meta, body)
+                break
+
+        if chosen is None:
+            raise ValueError(
+                "无法自动修复：当前文件、项目源文件和备份都没有可读的正文。"
+                "请从历史备份恢复，或手动填写正文后再保存。"
+            )
+
+        source, meta, body = chosen
+        label = f"{scope}:{dir_name}"
+        snapshot = self.backups.snapshot([skill_file], "repair-skill", label)
+        try:
+            write_skill_markdown(skill_file, meta, body)
+        except Exception:
+            self.backups.rollback(snapshot["id"])
+            raise
+
+        return {
+            "skill": self._skill_item(dir_name, scope, project_id),
+            "repairedFrom": source,
+            "checked": checked,
+            "backupId": snapshot["id"],
+            "active": scope == "project" and self.settings.active_project_id == project_id,
+        }
+
+    def _reload_for_skill(self, scope: str, project_id: str | None) -> dict[str, Any]:
+        if scope == "project" and self.settings.active_project_id == project_id:
+            return self.activate_project(project_id, adopt=False)
+        if scope == "global":
+            return self.reload()
+        return {"ok": True, "output": "项目未激活，未同步到全局"}
+
+    def repair_skill(
+        self, scope: str, project_id: str | None, dir_name: str
+    ) -> dict[str, Any]:
+        """Rewrite a skill from the first clean copy and refresh its file stream.
+
+        This is the recover path for the Windows stale ``:$DATA`` stream issue:
+        the file on disk is valid UTF-8 but the running client reads a tail of
+        uninitialised bytes.  Rewriting the file from a clean source truncates
+        the stream and makes the client read the real content again.
+        """
+
+        self.ensure_project_state()
+        project_id = self._resolve_skill_scope(scope, project_id)
+        result = self._repair_skill_file(scope, project_id, dir_name)
+        try:
+            reload_result = self._reload_for_skill(scope, project_id)
+        except Exception:
+            self.backups.rollback(result["backupId"])
+            if result["active"]:
+                try:
+                    self.activate_project(project_id, adopt=False)
+                except Exception:  # noqa: BLE001
+                    pass
+            raise
+        return {
+            "ok": True,
+            "skill": result["skill"],
+            "scope": scope,
+            "projectId": project_id,
+            "repairedFrom": result["repairedFrom"],
+            "checked": result["checked"],
+            "backupId": result["backupId"],
+            "reload": reload_result,
+            "verified": result["active"] or scope == "global",
+        }
+
+    def repair_all_skills(
+        self, scope: str | None = None, project_id: str | None = None
+    ) -> dict[str, Any]:
+        """Repair every skill whose current file reads broken, then reload once."""
+
+        self.ensure_project_state()
+        if project_id:
+            project_id = self._resolve_project_id("project", project_id)
+        targets = [
+            item
+            for item in self.list_skills()
+            if item.get("corrupted")
+            and (scope is None or item.get("scope") == scope)
+            and (project_id is None or item.get("projectId") == project_id)
+        ]
+
+        repaired: list[dict[str, Any]] = []
+        failed: list[dict[str, Any]] = []
+        active_touched = False
+        global_touched = False
+        for item in targets:
+            try:
+                result = self._repair_skill_file(
+                    item["scope"], item.get("projectId"), item["dir"]
+                )
+            except Exception as exc:  # noqa: BLE001 - report per-skill failures
+                failed.append(
+                    {
+                        "dir": item["dir"],
+                        "scope": item["scope"],
+                        "projectId": item.get("projectId"),
+                        "error": str(exc),
+                    }
+                )
+                continue
+            repaired.append(
+                {
+                    "dir": item["dir"],
+                    "scope": item["scope"],
+                    "projectId": item.get("projectId"),
+                    "repairedFrom": result["repairedFrom"],
+                    "backupId": result["backupId"],
+                }
+            )
+            active_touched = active_touched or result["active"]
+            global_touched = global_touched or item["scope"] == "global"
+
+        reload_result: dict[str, Any] | None = None
+        if active_touched:
+            reload_result = self.activate_project(
+                self.settings.active_project_id, adopt=False
+            )
+        elif global_touched:
+            reload_result = self.reload()
+        else:
+            reload_result = {"ok": True, "output": "没有需要 reload 的 Skill"}
+
+        return {
+            "ok": not failed,
+            "checked": len(targets),
+            "repaired": repaired,
+            "failed": failed,
+            "reload": reload_result,
         }
 
     def _parse_text_output(self, output: str) -> str:
@@ -2388,6 +2687,31 @@ Skill 名称：{name or '未填写'}
                     "label": "项目目录",
                     "status": "warn" if missing else "ok",
                     "detail": detail,
+                }
+            )
+
+        try:
+            skills = self.list_skills()
+            broken = [item for item in skills if item.get("corrupted")]
+            detail = f"{len(skills)} 个 Skill"
+            if broken:
+                labels = "、".join(item["dir"] for item in broken[:5])
+                detail += f" · {len(broken)} 个读取异常：{labels}"
+            checks.append(
+                {
+                    "key": "skill-integrity",
+                    "label": "Skill 文件读取",
+                    "status": "error" if broken else "ok",
+                    "detail": detail,
+                }
+            )
+        except Exception as exc:  # noqa: BLE001 - doctor must not crash
+            checks.append(
+                {
+                    "key": "skill-integrity",
+                    "label": "Skill 文件读取",
+                    "status": "warn",
+                    "detail": f"检查失败：{exc}",
                 }
             )
 

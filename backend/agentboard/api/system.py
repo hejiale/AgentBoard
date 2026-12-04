@@ -17,6 +17,8 @@ from agentboard.schemas import (
     SkillGeneratePayload,
     SkillImportPayload,
     SkillPayload,
+    SkillRepairAllPayload,
+    SkillRepairPayload,
     SkillUpdatePayload,
 )
 from agentboard.services.browser import BrowserError, resolve_executable
@@ -234,6 +236,23 @@ def update_skill(
     payload: SkillUpdatePayload, opencode: OpenCodeService = Depends(get_opencode)
 ) -> dict[str, Any]:
     return opencode.update_skill(payload.model_dump())
+
+
+@router.post("/skills/repair")
+def repair_skill(
+    payload: SkillRepairPayload, opencode: OpenCodeService = Depends(get_opencode)
+) -> dict[str, Any]:
+    return opencode.repair_skill(
+        payload.scope, payload.projectId, payload.dir
+    )
+
+
+@router.post("/skills/repair-all")
+def repair_all_skills(
+    payload: SkillRepairAllPayload,
+    opencode: OpenCodeService = Depends(get_opencode),
+) -> dict[str, Any]:
+    return opencode.repair_all_skills(payload.scope, payload.projectId)
 
 
 @router.delete("/skills")

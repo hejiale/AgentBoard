@@ -34,6 +34,8 @@ interface SyncResult extends SyncPreview {
   commands: number;
   backupDir: string;
   preview?: SyncPreview;
+  repairedSkills?: { name?: string; path: string; projectId?: string }[];
+  corruptedSkills?: { name?: string; path: string; projectId?: string }[];
   reload?: { ok: boolean; output: string };
 }
 
@@ -317,6 +319,41 @@ export default function Sync({ session }: Props) {
                     Agent {result.agents} · Skill {result.skills} · Command {result.commands}
                   </div>
                   <div className="ab-code break-all">备份：{result.backupDir}</div>
+                </div>
+              }
+            />
+          )}
+
+          {result && (result.repairedSkills?.length ?? 0) > 0 && (
+            <Alert
+              className="mt-3"
+              type="warning"
+              showIcon
+              message={`已修复 ${result.repairedSkills?.length} 个读取异常的 Skill`}
+              description={
+                <div className="text-[12px] leading-6">
+                  导入时文件流异常，已用项目源文件重新写入：
+                  <span className="ab-code ml-1">
+                    {result.repairedSkills?.map((item) => item.name || item.path).join('、')}
+                  </span>
+                </div>
+              }
+            />
+          )}
+
+          {result && (result.corruptedSkills?.length ?? 0) > 0 && (
+            <Alert
+              className="mt-3"
+              type="error"
+              showIcon
+              message={`${result.corruptedSkills?.length} 个 Skill 仍疑似乱码`}
+              description={
+                <div className="text-[12px] leading-6">
+                  项目源文件也无法读取正常内容，请到 Skills 页打开对应 Skill 点「尝试修复」，
+                  或从历史备份恢复：
+                  <span className="ab-code ml-1">
+                    {result.corruptedSkills?.map((item) => item.name || item.path).join('、')}
+                  </span>
                 </div>
               }
             />

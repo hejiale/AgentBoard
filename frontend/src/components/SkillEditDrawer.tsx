@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react';
-import { App as AntApp, Button, Drawer, Form, Input, Spin, Tag } from 'antd';
-import { RobotOutlined } from '@ant-design/icons';
-import { api, putJson } from '../api';
-import type { SkillDetail, SkillItem, SkillSaveResult } from '../types';
+import { useCallback, useEffect, useState } from 'react';
+import { Alert, App as AntApp, Button, Drawer, Form, Input, Spin, Tag } from 'antd';
+import { RobotOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
+import { api, postJson, putJson } from '../api';
+import type { SkillDetail, SkillItem, SkillRepairResult, SkillSaveResult } from '../types';
 import { useGenerationJob } from '../hooks/useGenerationJob';
 import GenerationLogModal from './GenerationLogModal';
 
@@ -11,13 +11,21 @@ interface Props {
   skill: SkillItem | null;
   onClose: () => void;
   onSaved: (result: SkillSaveResult) => void;
+  onRepaired?: () => void;
 }
 
-export default function SkillEditDrawer({ open, skill, onClose, onSaved }: Props) {
+export default function SkillEditDrawer({
+  open,
+  skill,
+  onClose,
+  onSaved,
+  onRepaired,
+}: Props) {
   const { message } = AntApp.useApp();
   const [form] = Form.useForm();
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [repairing, setRepairing] = useState(false);
   const [logOpen, setLogOpen] = useState(false);
   const [detail, setDetail] = useState<SkillDetail | null>(null);
   const {
@@ -34,28 +42,61 @@ export default function SkillEditDrawer({ open, skill, onClose, onSaved }: Props
     onError: (content) => message.error(content),
   });
 
+  const loadDetail = useCallback(async () => {
+    if (!skill) return;
+    setLoading(true);
+    const params = new URLSearchParams({ scope: skill.scope, dir: skill.dir });
+    if (skill.projectId) params.set('projectId', skill.projectId);
+    try {
+      const data = await api<SkillDetail>(`/skills/detail?${params.toString()}`);
+      setDetail(data);
+      form.setFieldsValue({
+        name: data.id,
+        descriptionZh: data.descriptionZh ?? '',
+        description: data.description,
+        body: data.body,
+      });
+      if (data.corrupted) {
+        message.warning('读取到的 SKILL.md 疑似乱码，可点「尝试修复」重新写入文件流');
+      }
+    } catch (err) {
+      message.error((err as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  }, [skill, form, message]);
+
   useEffect(() => {
     if (!open || !skill) return;
-    setLoading(true);
     setDetail(null);
     resetGeneration();
     setLogOpen(false);
     form.resetFields();
-    const params = new URLSearchParams({ scope: skill.scope, dir: skill.dir });
-    if (skill.projectId) params.set('projectId', skill.projectId);
-    api<SkillDetail>(`/skills/detail?${params.toString()}`)
-      .then((data) => {
-        setDetail(data);
-        form.setFieldsValue({
-          name: data.id,
-          descriptionZh: data.descriptionZh ?? '',
-          description: data.description,
-          body: data.body,
-        });
-      })
-      .catch((err: Error) => message.error(err.message))
-      .finally(() => setLoading(false));
-  }, [open, skill, form, message, resetGeneration]);
+    void loadDetail();
+  }, [open, skill, form, resetGeneration, loadDetail]);
+
+  const repair = async () => {
+    if (!skill || repairing) return;
+    setRepairing(true);
+    try {
+      const result = await postJson<SkillRepairResult>('/skills/repair', {
+        scope: skill.scope,
+        projectId: skill.projectId,
+        dir: skill.dir,
+      });
+      message.success(
+        result.repairedFrom === 'current'
+          ? '已重新写入文件，读取恢复正常'
+          : `已从 ${result.repairedFrom} 恢复并重新写入文件`,
+      );
+      onRepaired?.();
+      await loadDetail();
+    } catch (err) {
+      message.error((err as Error).message);
+    } finally {
+      setRepairing(false);
+    }
+  };
 
   const generateBody = async () => {
     const descriptionZh = String(form.getFieldValue('descriptionZh') ?? '').trim();
@@ -124,19 +165,26 @@ export default function SkillEditDrawer({ open, skill, onClose, onSaved }: Props
       size={680}
       open={open}
       onClose={onClose}
-      maskClosable={!saving && !generating}
-      closable={!saving && !generating}
+      maskClosable={!saving && !generating && !repairing}
+      closable={!saving && !generating && !repairing}
       destroyOnHidden
       footer={
         <div className="flex items-center justify-between gap-3 py-1">
           <span className="text-[11px] text-muted">
-            保存会备份原文件，并执行 opencode reload。
+            {detail?.corrupted
+              ? '正文疑似乱码，请先尝试修复，或手动替换为正常正文再保存。'
+              : '保存会备份原文件，并执行 opencode reload。'}
           </span>
           <div className="flex shrink-0 gap-2">
-            <Button onClick={onClose} disabled={saving || generating}>
+            <Button onClick={onClose} disabled={saving || generating || repairing}>
               取消
             </Button>
-            <Button type="primary" loading={saving} onClick={save}>
+            <Button
+              type="primary"
+              loading={saving}
+              disabled={repairing}
+              onClick={save}
+            >
               保存修改
             </Button>
           </div>
@@ -144,7 +192,11 @@ export default function SkillEditDrawer({ open, skill, onClose, onSaved }: Props
       }
     >
       <Spin spinning={loading}>
-        <Form form={form} layout="vertical" disabled={loading || saving || generating}>
+        <Form
+          form={form}
+          layout="vertical"
+          disabled={loading || saving || generating || repairing}
+        >
           <div className="rounded-lg border border-line bg-white/60 px-3 py-2.5 text-[11px] leading-6 text-muted">
             <div>
               目录：<span className="ab-code">{skill?.dir ?? '—'}</span>
@@ -152,6 +204,34 @@ export default function SkillEditDrawer({ open, skill, onClose, onSaved }: Props
             </div>
             <div className="ab-code break-all">{detail?.path ?? skill?.path ?? ''}</div>
           </div>
+
+          {detail?.corrupted && (
+            <Alert
+              className="mt-3"
+              type="error"
+              showIcon
+              message="SKILL.md 读取异常（疑似乱码 / 文件流未刷新）"
+              description={
+                <div className="text-[12px] leading-5">
+                  文件本身可能正常，但当前客户端读到了未初始化的文件流。
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <Button
+                      size="small"
+                      type="primary"
+                      icon={<SafetyCertificateOutlined />}
+                      loading={repairing}
+                      onClick={repair}
+                    >
+                      尝试修复
+                    </Button>
+                    <span className="text-[11px] text-muted">
+                      会从当前文件、项目源文件或最近备份里找一份正常内容并重写。
+                    </span>
+                  </div>
+                </div>
+              }
+            />
+          )}
 
           <div className="mt-4 grid gap-4 sm:grid-cols-2">
             <Form.Item label="显示名称" name="name" extra="写入 frontmatter 的 name">
@@ -175,7 +255,7 @@ export default function SkillEditDrawer({ open, skill, onClose, onSaved }: Props
                   size="small"
                   icon={<RobotOutlined />}
                   loading={generating}
-                  disabled={saving}
+                  disabled={saving || repairing}
                   onClick={generateBody}
                   className="!px-0 !text-[11px]"
                 >

@@ -238,6 +238,111 @@ def test_edit_skill_global_and_project(tmp_path: Path):
     ).read_text(encoding="utf-8")
 
 
+def test_skill_detail_flags_corrupted_and_repairs_from_project_source(tmp_path: Path):
+    app, settings, _ = _app(tmp_path)
+    client = TestClient(app, headers={"x-agentboard-token": settings.token})
+    project_id = settings.active_project_id
+    source = tmp_path / "bw-web" / "skills" / "broken-skill" / "SKILL.md"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_text(
+        "---\nname: Broken Skill\ndescription: Source is healthy.\n"
+        "description_zh: 源文件正常\n---\n\n正确的正文内容。\n",
+        encoding="utf-8",
+    )
+
+    # The first request imports the clean source into AgentBoard's project copy.
+    assert client.get("/api/skills").status_code == 200
+    target = (
+        settings.home / "projects" / project_id / "skills" / "broken-skill" / "SKILL.md"
+    )
+    assert target.is_file()
+
+    # Simulate the running client reading a broken / stale file stream.
+    target.write_text(
+        "---\nname: Broken Skill\ndescription: broken\n---\n\n" + "\ufffd" * 80,
+        encoding="utf-8",
+    )
+
+    detail = client.get(
+        "/api/skills/detail",
+        params={"scope": "project", "projectId": project_id, "dir": "broken-skill"},
+    )
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["corrupted"] is True
+
+    rejected = client.put(
+        "/api/skills",
+        json={
+            "scope": "project",
+            "projectId": project_id,
+            "dir": "broken-skill",
+            "descriptionZh": "乱码",
+            "body": "\ufffd" * 80,
+        },
+    )
+    assert rejected.status_code == 400
+    assert "乱码" in rejected.json()["detail"]
+
+    repaired = client.post(
+        "/api/skills/repair",
+        json={"scope": "project", "projectId": project_id, "dir": "broken-skill"},
+    )
+    assert repaired.status_code == 200, repaired.text
+    assert repaired.json()["repairedFrom"] == "project"
+    assert repaired.json()["skill"]["corrupted"] is False
+
+    after = client.get(
+        "/api/skills/detail",
+        params={"scope": "project", "projectId": project_id, "dir": "broken-skill"},
+    )
+    assert after.status_code == 200, after.text
+    assert after.json()["corrupted"] is False
+    assert after.json()["descriptionZh"] == "源文件正常"
+    assert "正确的正文内容。" in after.json()["body"]
+
+
+def test_repair_all_skills_rewrites_every_corrupted_file(tmp_path: Path):
+    app, settings, _ = _app(tmp_path)
+    client = TestClient(app, headers={"x-agentboard-token": settings.token})
+    project_id = settings.active_project_id
+    for name in ("broken-a", "broken-b"):
+        source = tmp_path / "bw-web" / "skills" / name / "SKILL.md"
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_text(
+            f"---\nname: {name}\ndescription: healthy\n---\n\n{name} 的正常正文。\n",
+            encoding="utf-8",
+        )
+    assert client.get("/api/skills").status_code == 200
+
+    for name in ("broken-a", "broken-b"):
+        target = (
+            settings.home / "projects" / project_id / "skills" / name / "SKILL.md"
+        )
+        target.write_text(
+            "---\nname: broken\n---\n\n" + "\ufffd" * 80, encoding="utf-8"
+        )
+
+    repaired = client.post(
+        "/api/skills/repair-all",
+        json={"scope": "project", "projectId": project_id},
+    )
+    assert repaired.status_code == 200, repaired.text
+    payload = repaired.json()
+    assert payload["ok"] is True
+    assert payload["checked"] >= 2
+    assert {item["dir"] for item in payload["repaired"]} == {"broken-a", "broken-b"}
+    assert payload["failed"] == []
+
+    for name in ("broken-a", "broken-b"):
+        detail = client.get(
+            "/api/skills/detail",
+            params={"scope": "project", "projectId": project_id, "dir": name},
+        )
+        assert detail.status_code == 200, detail.text
+        assert detail.json()["corrupted"] is False
+        assert f"{name} 的正常正文。" in detail.json()["body"]
+
+
 def test_generate_skill_markdown_uses_opencode_run(tmp_path: Path, monkeypatch):
     app, settings, _ = _app(tmp_path)
     client = TestClient(app, headers={"x-agentboard-token": settings.token})

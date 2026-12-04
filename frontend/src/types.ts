@@ -189,6 +189,8 @@ export interface SkillItem {
   path: string;
   description: string;
   descriptionZh?: string | null;
+  validFrontmatter?: boolean;
+  corrupted?: boolean;
 }
 
 export interface SkillSaveResult {
@@ -210,6 +212,26 @@ export interface SkillDetail {
   description: string;
   descriptionZh?: string | null;
   body: string;
+  validFrontmatter?: boolean;
+  corrupted?: boolean;
+}
+
+export interface SkillRepairResult {
+  ok: boolean;
+  skill: SkillItem;
+  repairedFrom: string;
+  checked: string[];
+  backupId?: string;
+  reload: { ok: boolean; output: string };
+  verified?: boolean;
+}
+
+export interface SkillRepairAllResult {
+  ok: boolean;
+  checked: number;
+  repaired: { dir: string; scope: Scope; projectId?: string | null; repairedFrom: string }[];
+  failed: { dir: string; scope: Scope; projectId?: string | null; error: string }[];
+  reload: { ok: boolean; output: string };
 }
 
 export interface BackupFile {

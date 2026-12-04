@@ -1,5 +1,17 @@
 import { useEffect, useMemo, useState } from 'react';
-import { App as AntApp, Button, Empty, Input, Segmented, Select, Space, Table, Tag, Tooltip } from 'antd';
+import {
+  Alert,
+  App as AntApp,
+  Button,
+  Empty,
+  Input,
+  Segmented,
+  Select,
+  Space,
+  Table,
+  Tag,
+  Tooltip,
+} from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
   CloudDownloadOutlined,
@@ -7,11 +19,18 @@ import {
   EditOutlined,
   PlusOutlined,
   ReloadOutlined,
+  SafetyCertificateOutlined,
   SearchOutlined,
 } from '@ant-design/icons';
-import { api } from '../api';
+import { api, postJson } from '../api';
 import type { SessionBootstrap } from '../api';
-import type { Scope, SkillItem, SkillSaveResult } from '../types';
+import type {
+  Scope,
+  SkillItem,
+  SkillRepairAllResult,
+  SkillRepairResult,
+  SkillSaveResult,
+} from '../types';
 import PageHeader from '../components/PageHeader';
 import SkillDrawer from '../components/SkillDrawer';
 import SkillEditDrawer from '../components/SkillEditDrawer';
@@ -32,6 +51,8 @@ export default function Skills({ session }: Props) {
   const [query, setQuery] = useState('');
   const [drawer, setDrawer] = useState<DrawerState>({ open: false });
   const [deleting, setDeleting] = useState<string | null>(null);
+  const [repairing, setRepairing] = useState<string | null>(null);
+  const [repairingAll, setRepairingAll] = useState(false);
   const [editingSkill, setEditingSkill] = useState<SkillItem | null>(null);
 
   const projects = session.projects ?? [];
@@ -140,6 +161,51 @@ export default function Skills({ session }: Props) {
     });
   };
 
+  const repair = async (skill: SkillItem) => {
+    const key = `${skill.scope}:${skill.projectId}:${skill.dir}`;
+    setRepairing(key);
+    try {
+      const result = await postJson<SkillRepairResult>('/skills/repair', {
+        scope: skill.scope,
+        projectId: skill.projectId,
+        dir: skill.dir,
+      });
+      message.success(
+        result.repairedFrom === 'current'
+          ? `已重新写入 ${skill.dir} 的文件流`
+          : `已从 ${result.repairedFrom} 恢复 ${skill.dir}`,
+      );
+      load();
+    } catch (err) {
+      message.error((err as Error).message);
+    } finally {
+      setRepairing(null);
+    }
+  };
+
+  const repairAll = async () => {
+    if (repairingAll) return;
+    setRepairingAll(true);
+    try {
+      const result = await postJson<SkillRepairAllResult>('/skills/repair-all', {
+        scope: scope === 'all' ? null : scope,
+        projectId: scope === 'project' && projectFilter !== 'all' ? projectFilter : null,
+      });
+      if (result.failed.length) {
+        message.warning(
+          `已修复 ${result.repaired.length} 个，仍有 ${result.failed.length} 个失败，请打开详情手动处理`,
+        );
+      } else {
+        message.success(`已修复 ${result.repaired.length} 个读取异常的 Skill`);
+      }
+      load();
+    } catch (err) {
+      message.error((err as Error).message);
+    } finally {
+      setRepairingAll(false);
+    }
+  };
+
   const columns: ColumnsType<SkillItem> = [
     {
       title: 'Skill',
@@ -147,8 +213,18 @@ export default function Skills({ session }: Props) {
       width: 280,
       render: (_value, record) => (
         <div className="min-w-0">
-          <div className="ab-code truncate text-[12.5px] font-semibold text-ink" title={record.id}>
-            {record.id}
+          <div className="flex items-center gap-1.5">
+            <span
+              className="ab-code truncate text-[12.5px] font-semibold text-ink"
+              title={record.id}
+            >
+              {record.id}
+            </span>
+            {record.corrupted && (
+              <Tag variant="filled" color="red" className="!m-0 !text-[10px]">
+                乱码
+              </Tag>
+            )}
           </div>
           <div className="ab-code mt-0.5 truncate text-[11px] text-muted" title={record.dir}>
             {record.dir}
@@ -217,6 +293,17 @@ export default function Skills({ session }: Props) {
       fixed: 'right',
       render: (_value, record) => (
         <Space size={0}>
+          {record.corrupted && (
+            <Tooltip title="尝试修复乱码 / 文件流异常">
+              <Button
+                type="text"
+                size="small"
+                icon={<SafetyCertificateOutlined />}
+                loading={repairing === `${record.scope}:${record.projectId}:${record.dir}`}
+                onClick={() => repair(record)}
+              />
+            </Tooltip>
+          )}
           <Tooltip title="编辑 Skill">
             <Button
               type="text"
@@ -242,6 +329,7 @@ export default function Skills({ session }: Props) {
 
   const globalCount = skills.filter((skill) => skill.scope === 'global').length;
   const projectCount = skills.length - globalCount;
+  const corruptedSkills = skills.filter((skill) => skill.corrupted);
 
   return (
     <div>
@@ -270,6 +358,32 @@ export default function Skills({ session }: Props) {
           </>
         }
       />
+
+      {corruptedSkills.length > 0 && (
+        <Alert
+          className="mb-4"
+          type="error"
+          showIcon
+          message={`${corruptedSkills.length} 个 Skill 读取异常（疑似乱码 / 文件流未刷新）`}
+          description={
+            <div className="flex flex-wrap items-center gap-2 text-[12px] leading-6">
+              <span>
+                文件内容可能正常，但客户端读到了未初始化的文件流。可以先尝试整体修复；
+                仍失败的请打开详情，从历史备份恢复或手动替换正文。
+              </span>
+              <Button
+                size="small"
+                type="primary"
+                icon={<SafetyCertificateOutlined />}
+                loading={repairingAll}
+                onClick={repairAll}
+              >
+                修复全部
+              </Button>
+            </div>
+          }
+        />
+      )}
 
       <div className="ab-card rounded-xl">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3">
@@ -357,6 +471,7 @@ export default function Skills({ session }: Props) {
           setEditingSkill(null);
           load();
         }}
+        onRepaired={load}
       />
     </div>
   );
