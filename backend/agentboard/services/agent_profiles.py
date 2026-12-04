@@ -8,11 +8,15 @@ sidecar JSON next to the Agent Markdown instead of OpenCode frontmatter, so
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
+import subprocess
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
+
+log = logging.getLogger(__name__)
 
 PROFILE_SUFFIX = ".agentboard.json"
 DEFAULT_AGENT_VERSION = "1.0.0"
@@ -343,16 +347,47 @@ def route_log_path(home: Path) -> Path:
     return home / "logs" / ROUTE_LOG_FILENAME
 
 
-def read_route_log(home: Path, limit: int = 50) -> list[dict[str, Any]]:
-    path = route_log_path(home)
-    if not path.is_file():
-        return []
+ROUTE_LOG_UNREADABLE = (
+    "无法读取路由日志，文件可能被 DLP / 安全软件拦截或编码异常。"
+    "请把 AgentBoard.exe 加入白名单，或改用源码模式启动（scripts\\client.ps1 / dev.ps1）。"
+)
+
+
+def _decode_utf8(raw: bytes) -> str | None:
+    for encoding in ("utf-8-sig", "utf-8"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return None
+
+
+def _read_route_bytes_via_type(path: Path) -> bytes:
+    """Fallback for DLP-blocked packaged clients on Windows.
+
+    The unsigned frozen exe can receive an encrypted stream for text files while
+    the signed system ``type`` command still reads the real bytes.
+    """
+    if os.name != "nt":
+        return b""
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return []
+        proc = subprocess.run(
+            ["cmd", "/c", "type", str(path)],
+            capture_output=True,
+            timeout=5,
+            check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return b""
+    return proc.stdout if proc.returncode == 0 else b""
+
+
+def _parse_route_lines(text: str, limit: int) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
-    for line in lines[-max(1, limit) :]:
+    for line in text.splitlines()[-max(1, limit) :]:
+        if not line.strip():
+            continue
         try:
             item = json.loads(line)
         except json.JSONDecodeError:
@@ -360,6 +395,44 @@ def read_route_log(home: Path, limit: int = 50) -> list[dict[str, Any]]:
         if isinstance(item, dict):
             items.append(item)
     items.reverse()
+    return items
+
+
+def read_route_log_with_warning(
+    home: Path, limit: int = 50
+) -> tuple[list[dict[str, Any]], str | None]:
+    path = route_log_path(home)
+    if not path.is_file():
+        return [], None
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return [], None
+
+    text = _decode_utf8(raw) if raw else ""
+    if text is None:
+        text = _decode_utf8(_read_route_bytes_via_type(path))
+    if text is None:
+        # Last resort for a genuinely GBK-encoded file; encrypted DLP streams
+        # will usually fail to parse and fall through to the warning below.
+        try:
+            text = raw.decode("gb18030")
+        except UnicodeDecodeError:
+            text = None
+
+    if text is None:
+        log.warning("route log is not decodable: %s", path)
+        return [], ROUTE_LOG_UNREADABLE
+
+    items = _parse_route_lines(text, limit)
+    if raw.strip() and not items:
+        log.warning("route log has no valid JSON lines: %s", path)
+        return [], ROUTE_LOG_UNREADABLE
+    return items, None
+
+
+def read_route_log(home: Path, limit: int = 50) -> list[dict[str, Any]]:
+    items, _ = read_route_log_with_warning(home, limit)
     return items
 
 

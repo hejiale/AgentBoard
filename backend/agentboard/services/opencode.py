@@ -24,7 +24,7 @@ from agentboard.services.agent_profiles import (
     profile_path,
     prompt_warnings,
     read_profile,
-    read_route_log,
+    read_route_log_with_warning,
     route_preview,
     validate_profile,
     write_profile,
@@ -1269,8 +1269,10 @@ class OpenCodeService:
         items = self._route_agent_items()
         return route_preview(text, items, self._available_agent_ids(project_id))
 
-    def recent_agent_routes(self, limit: int = 50) -> list[dict[str, Any]]:
-        return read_route_log(self.settings.home, limit)
+    def recent_agent_routes(
+        self, limit: int = 50
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        return read_route_log_with_warning(self.settings.home, limit)
 
     def preview_agent(self, payload: dict[str, Any]) -> dict[str, Any]:
         project_id = self._resolve_project_id(payload["scope"], payload.get("projectId"))

@@ -5,6 +5,7 @@ from agentboard.services.agent_profiles import (
     normalize_profile,
     prompt_warnings,
     read_route_log,
+    read_route_log_with_warning,
     route_preview,
     validate_profile,
 )
@@ -125,6 +126,17 @@ def test_read_route_log_returns_latest_first(tmp_path):
 
     assert len(items) == 1
     assert items[0]["agent"] == "bw-ui"
+
+
+def test_read_route_log_handles_binary_stream(tmp_path):
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "agent-routes.jsonl").write_bytes(b"\x88\x00\x01\x02not-utf8")
+
+    items, warning = read_route_log_with_warning(tmp_path)
+
+    assert items == []
+    assert warning and "白名单" in warning
 
 
 def test_profile_validation_and_prompt_warnings():

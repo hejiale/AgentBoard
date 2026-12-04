@@ -66,6 +66,7 @@ export default function Agents({ session, createSignal }: Props) {
   const [recentOpen, setRecentOpen] = useState(false);
   const [recentLoading, setRecentLoading] = useState(false);
   const [recentRoutes, setRecentRoutes] = useState<AgentRouteRecord[]>([]);
+  const [recentWarning, setRecentWarning] = useState('');
 
   const projects = session.projects ?? [];
   const activeProjectId = session.activeProjectId;
@@ -322,10 +323,11 @@ export default function Agents({ session, createSignal }: Props) {
   const loadRecentRoutes = async () => {
     setRecentLoading(true);
     try {
-      const data = await api<{ routes: AgentRouteRecord[] }>(
+      const data = await api<{ routes: AgentRouteRecord[]; warning?: string }>(
         '/agents/routes/recent?limit=50',
       );
       setRecentRoutes(data.routes);
+      setRecentWarning(data.warning ?? '');
     } catch (err) {
       message.error((err as Error).message);
     } finally {
@@ -598,6 +600,15 @@ export default function Agents({ session, createSignal }: Props) {
         <div className="mb-3 text-[11px] text-muted">
           记录最近 50 次实际路由决策；只读，不会执行任务。
         </div>
+        {recentWarning && (
+          <Alert
+            type="warning"
+            showIcon
+            className="mb-3"
+            message="路由日志读取失败"
+            description={recentWarning}
+          />
+        )}
         <Table<AgentRouteRecord>
           rowKey={(record, index) =>
             `${record.at}:${record.sessionID ?? ''}:${index ?? 0}`

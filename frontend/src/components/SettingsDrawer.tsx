@@ -77,6 +77,9 @@ export default function SettingsDrawer({ open, onClose, onSaved }: Props) {
     }
   };
 
+  const envPinned = data?.homeSource === 'env';
+  const envMatches = Boolean(envPinned && data?.envHome && data.envHome === data.dataDir);
+
   return (
     <Drawer
       title="工作台设置"
@@ -111,23 +114,33 @@ export default function SettingsDrawer({ open, onClose, onSaved }: Props) {
           </div>
         }
       />
-      {data?.homeSource === 'env' && (
+      {envPinned && !envMatches && (
         <Alert
-          type="warning"
+          type="info"
           showIcon
           className="mb-4"
-          message="当前数据目录由 AGENTBOARD_HOME 决定"
-          description={`${data.envHome}；修改下方数据目录不会生效，请先移除该环境变量。`}
+          message="当前数据目录由 AGENTBOARD_HOME 固定"
+          description={`${data?.envHome}；修改下方数据目录不会生效，请先移除该用户环境变量。`}
         />
       )}
       <Form form={form} layout="vertical" disabled={loading}>
         <Form.Item
           label="数据目录"
           name="dataDir"
-          extra="修改后需重启 AgentBoard；不会自动搬迁旧数据，AGENTBOARD_HOME 环境变量优先。"
+          extra="修改后需重启 AgentBoard；不会自动搬迁旧数据。"
         >
-          <Input placeholder={'例如 D:\\AgentBoardData'} className="ab-code" />
+          <Input
+            placeholder={'例如 D:\\AgentBoardData'}
+            className="ab-code"
+            disabled={envPinned}
+          />
         </Form.Item>
+        {envMatches && (
+          <div className="-mt-3 mb-4 text-[11px] leading-5 text-muted">
+            当前数据目录由用户环境变量 <span className="ab-code">AGENTBOARD_HOME</span>{' '}
+            固定为 {data?.envHome}；如需在设置页切换，请先移除该变量。
+          </div>
+        )}
         <div className="mb-5 flex flex-wrap gap-2">
           <Button
             size="small"

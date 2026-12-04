@@ -120,8 +120,8 @@ def recent_routes(
     limit: int = Query(default=50, ge=1, le=200),
     opencode: OpenCodeService = Depends(get_opencode),
 ) -> dict[str, Any]:
-    items = opencode.recent_agent_routes(limit)
-    return {"routes": items, "count": len(items)}
+    items, warning = opencode.recent_agent_routes(limit)
+    return {"routes": items, "count": len(items), "warning": warning}
 
 
 @router.get("/{agent_id:path}")
