@@ -2,6 +2,8 @@
 
 > **v0.3.4 已落地（2026-12-03）**：Agent Profile v1（sidecar JSON）、自动生成 `agent-routes.json`、路由预览与最近路由记录、Profile / 权限 / prompt / 敏感信息校验；`bw-ui` 已关联 `api-conventions` + `style-guard`；`opencode-api-doctor` 不再自己切换 Agent；Windows 客户端可通过 `scripts/rebuild.ps1` 重建并启动。
 >
+> **2026-12-03 补充复盘**：`bw-ui` 曾出现 Prompt 乱码 / 描述为空，但磁盘文件是合法 UTF-8；运行中的客户端读到了异常文件流。已通过 AgentBoard API 重存修复，并补充 README / USAGE 的已知限制。
+>
 > **产品边界（已确认）**：AgentBoard **不内置“运行开发任务”的入口**。开发任务在 OpenCode 会话里执行；AgentBoard 负责 Agent / Skill / Command 的定义、校验、部署、路由、验证与知识沉淀。
 >
 > 评估视角：**本地优先的 OpenCode Agent 工程化工作台**。
@@ -179,6 +181,7 @@ Overview 新增“导出数据”：
 | 数据导出 | `/api/export`，实测 zip 约 1.2 MB，包含 DB / 项目副本 / 全局配置 |
 | 打包客户端 | `AgentBoard.exe` 约 16 MB，`rebuild.ps1` 已跑通并启动 |
 | 路由预览实测 | 输入“根据这张 UI 图实现订单列表页面”命中 `bw-ui` |
+| Agent 文件修复 | `bw-ui` 描述 119 字符 / body 5222 字符 / 2 个 Skill / `validFrontmatter=true`；备份 `20261203-193528-save-agent-cd51` |
 
 ### 2.7 本次修复的发布工程问题
 
@@ -188,6 +191,33 @@ Overview 新增“导出数据”：
 - 已实际跑通一次 `rebuild.ps1`，部署模式为 `copied-in-place`，exe 哈希校验通过，客户端已重启。
 
 > 仍缺 CI 和产物签名；但本地“重编译 + 重启”已经从手工绕行变成一条命令。
+
+### 2.8 数据完整性复盘：bw-ui 乱码事件
+
+**现象**
+
+- Agents 页打开 `bw-ui` 时，System Prompt 显示为乱码，描述为空；
+- 列表里 `bodyLength` 异常，`validFrontmatter=false`；
+- 但磁盘上的 `bw-ui.md` 仍是合法 UTF-8，Description 和正文都在。
+
+**原因**
+
+- 不是文件内容丢失，而是运行中的客户端读到了异常文件流；
+- 可能触发条件：客户端运行期间用外部编辑器修改 Agent Markdown、文件缓存未刷新、或安全软件 / DLP 对未签名 exe 返回异常内容；
+- 修复前该文件的 `:$DATA` 流长度与文件逻辑长度不一致，重写后才恢复一致。
+
+**修复**
+
+- 通过 AgentBoard API 重新保存 `bw-ui`，让客户端自己重写并截断文件流；
+- 修复后：描述 119 字符、body 5222 字符、2 个 Skill、`validFrontmatter=true`；
+- 生成备份 `20261203-193528-save-agent-cd51`；
+- README 已知限制 / USAGE Q15 已补充“乱码时先刷新、重存、回滚、加白名单”。
+
+**仍缺**
+
+- 没有自动检测“文件读取异常 / corrupted body”的 guard；
+- UI 在 `validFrontmatter=false` 时没有阻止保存，存在把乱码写回文件的风险；
+- 没有“从备份自动恢复”的一键操作。
 
 ---
 
@@ -200,6 +230,7 @@ Overview 新增“导出数据”：
 | Agent 定义即代码 | 可版本化、可 review、可回滚 | Markdown + sidecar Profile + 备份/回滚 | 强 |
 | 配置完整性 | 写入、校验、失败回滚 | 临时文件 + reload + debug agents + 回滚 | 强 |
 | 项目隔离 | 全局 / 项目级不串味 | overlay + 项目副本 + 冲突备份 | 较强 |
+| 数据完整性 | 读取异常可发现、可恢复 | 本次乱码已修复；有备份/回滚，但无自动 corrupted guard | 中偏弱 |
 | Skill 组合 | 可复用、可解析、可追踪 | 关联 + Skills 区块 + 权限合并 | 中 |
 | 能力元数据 | 角色、触发、可改路径、工具边界 | Profile v1：capabilities / triggers / allowPaths / denyPaths / owner / version | 中 |
 | 路由 | 可解释、可测试、可覆盖 | `agent-router` 单一决策 + JSON 规则 + 路由预览 + 最近记录 + 20 个 fixture | 中偏强 |
@@ -217,6 +248,7 @@ Overview 新增“导出数据”：
 - **作为“OpenCode Agent 配置 / 部署 / 验证台”：8.5/10，合格。** 它已经比手改 Markdown 可靠，Profile、项目级 overlay、备份、reload 校验、回滚、单一路由、最近路由和导出都是真实价值。
 - **作为“专业 Agent 开发平台”：5.5/10，还不合格。** Profile v1 补上了能力、触发、路径和版本，本地发布与可观测性也有改善，但行为评测、生命周期、权限硬边界和效果度量仍然缺失。
 - **当前最大的风险从“路由不可测”变成了“有定义、没效果度量”。** 现在能预览命中、能跑 fixture、能校验冲突，但还不能回答“这个 Agent 改了之后，任务成功率有没有变好”。
+- **数据完整性需要单独补 guard。** `bw-ui` 事件说明“磁盘文件正确”不等于“客户端读到正确”；目前靠人工刷新 / 重存 / 备份恢复，应该做成可检测、可提示、可一键修复。
 
 ---
 
@@ -282,6 +314,23 @@ Overview 新增“导出数据”：
 
 - Profile 增加显式 `routePriority` 或“冲突处理策略”；
 - 在路由预览里直接跳到对应 Agent 修改 triggers / capabilities。
+
+### P0-5：Agent 文件读取一致性（当前实例已修复）
+
+**现状**
+
+- `bw-ui` 曾出现 Prompt 乱码 / 描述为空，但磁盘文件合法；
+- 运行中的客户端读到了异常文件流，`validFrontmatter=false`；
+- 已通过 API 重存修复，但 UI 没有 corrupted guard，仍可能把乱码写回文件；
+- 没有“从备份自动恢复”的一键操作。
+
+**建议**
+
+- `list_agents` / `get_agent` 增加 `corrupted` 标记（frontmatter 失败或正文异常）；
+- Agents 页对 corrupted Agent 显示红色警告，并禁止直接保存覆盖；
+- 提供“重新读取 / 从备份恢复 / 重新保存”三个修复动作；
+- doctor 增加“Agent 文件读取一致性”检查；
+- 文档提示：不要在客户端运行时外部编辑 Agent Markdown；必要时加入安全软件白名单。
 
 ### P1-1：Skill 生命周期不完整
 
@@ -435,6 +484,7 @@ Overview 新增“导出数据”：
 > v0.3.4 已完成：build 脚本退出码、临时目录构建、robocopy 回退、SHA 校验、`rebuild.ps1`、`check.ps1`、一键数据导出。
 
 - CI：后端测试 + 前端构建 + 打包冒烟；
+- Agent 文件读取一致性 guard：corrupted 标记、禁止覆盖、备份恢复；
 - 保存并发保护、生成任务持久化 / 取消；
 - 自动备份 / 导入；
 - 前端代码分割、测试；
@@ -454,7 +504,8 @@ Overview 新增“导出数据”：
 | 回滚成功率 | 有机制 | 100% |
 | Agent 版本 → 结果可追溯率 | 无 | > 80% |
 | 后端测试 | 114 passed | 保持并通过 CI |
-| 发布工程 | 人工构建 | 可重复、失败可发现 |
+| 发布工程 | `rebuild.ps1` 可重复构建 / 启动 | 可重复、失败可发现 |
+| Agent 文件读取异常 | 本次 1 例，已修复 | 自动检测，0 次静默覆盖 |
 | 文档与模板一致性 | 已同步 | 发布前 100% 对齐 |
 
 ---
@@ -471,13 +522,14 @@ Overview 新增“导出数据”：
 
 ---
 
-## 8. 需要拍板的 5 个问题
+## 8. 需要拍板的 6 个问题
 
 1. **是否合并 `agent-router` 和 `opencode-api-doctor` 的路由决策？** 建议：是；只保留一个 `switchAgent` 决策者。
 2. **行为评测是否允许调用外部 OpenCode？** 建议：AgentBoard 内只做静态评测；行为评测用外部 OpenCode，结果回填。
 3. **权限是否做硬拦截？** 建议：是；至少对 `shell: allow *`、`edit/write: allow *` 和明显越界路径做阻断或二次确认。
 4. **`bw-ui` 是否升级为全局模板？** 建议：是；当前是项目级，换项目需要复制。
 5. **是否上 CI？** 本地 `scripts\check.ps1` 已落地；建议先把 CI 接到这条检查链，再考虑产物签名。
+6. **是否加 Agent 文件读取一致性 guard？** 建议：是；至少做 corrupted 标记、禁止静默覆盖、从备份一键恢复。
 
 ---
 
@@ -491,6 +543,7 @@ Overview 新增“导出数据”：
 - 测试用例、Browser Lab、接口索引、影响面、checks、知识库形成的证据链；
 - 本地优先、数据不出机；Overview 一键导出本地备份；
 - `rebuild.ps1` 一键重编译 / 重启 + SHA 校验；
+- 本次乱码事件有备份和重存修复路径；
 - `bw-ui` 角色边界清晰，`api-conventions` + `style-guard` 让类型、页面和样式规范可复用。
 
 **不合格的部分：**
@@ -499,10 +552,11 @@ Overview 新增“导出数据”：
 - 图片分类仍是文本启发式，附件级路由未做；
 - Profile 的 allowPaths / denyPaths 还没有运行时硬约束；
 - Skill 版本、变更影响、Agent 效果度量缺失；
+- Agent 文件读取一致性没有自动 guard，仍可能静默覆盖；
 - 没有 CI、产物签名；数据缺少自动备份 / 导入；
 - 跨项目模板、macOS 支持缺失。
 
 **一句话：**
 
 > AgentBoard 现在是一个**可靠的 OpenCode Agent 配置与证据工作台**，也是一个**有 Profile 和路由的 Agent 开发雏形**；但还不是一个**可度量的 Agent 工程平台**。
-> 定义和路由已经有 v1；下一步把“行为评测”和“权限硬边界”做实，再谈平台；**不要用“运行功能”掩盖“不可验证”**。
+> 定义、路由和本地发布已经有 v1；下一步把“行为评测”“权限硬边界”“文件读取一致性 guard”做实，再谈平台；**不要用“运行功能”掩盖“不可验证”**。
