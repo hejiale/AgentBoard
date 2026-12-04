@@ -12,7 +12,6 @@ import {
   ReloadOutlined,
   RobotOutlined,
   SettingOutlined,
-  SyncOutlined,
 } from '@ant-design/icons';
 import { App as AntApp, Button, Select, Tooltip } from 'antd';
 import { postJson, type SessionBootstrap } from '../api';
@@ -54,7 +53,6 @@ const NAV_GROUPS: { label: string; items: { key: RouteKey; icon: ReactNode }[] }
     label: '配置',
     items: [
       { key: 'projects', icon: <FolderOpenOutlined /> },
-      { key: 'sync', icon: <SyncOutlined /> },
       { key: 'agents', icon: <RobotOutlined /> },
       { key: 'skills', icon: <FileTextOutlined /> },
       { key: 'prompts', icon: <MessageOutlined /> },
