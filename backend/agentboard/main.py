@@ -3,39 +3,17 @@
 from __future__ import annotations
 
 import argparse
-import logging
 import os
 import socket
 import sys
 import threading
 import time
-from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 import uvicorn
 
 from agentboard.app import create_app
 from agentboard.config import DEFAULT_PORT, Settings
-
-
-def _setup_logging(settings: Settings) -> None:
-    root = logging.getLogger()
-    if root.handlers:
-        return
-    root.setLevel(logging.INFO)
-    formatter = logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s")
-    file_handler = RotatingFileHandler(
-        settings.logs_dir / "agentboard.log",
-        maxBytes=2_000_000,
-        backupCount=3,
-        encoding="utf-8",
-    )
-    file_handler.setFormatter(formatter)
-    root.addHandler(file_handler)
-    if sys.stderr is not None:
-        stream_handler = logging.StreamHandler(sys.stderr)
-        stream_handler.setFormatter(formatter)
-        root.addHandler(stream_handler)
 
 
 def _port_available(host: str, port: int) -> bool:
@@ -94,28 +72,55 @@ def _set_windows_app_id() -> None:
         pass
 
 
-def run_gui(host: str, port: int) -> None:
+def _agentboard_ready(host: str, port: int) -> bool:
+    """Return True when a healthy AgentBoard backend is already listening."""
+    import json
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen(
+            f"http://{host}:{port}/api/health", timeout=1.5
+        ) as response:
+            data = json.loads(response.read().decode("utf-8"))
+    except Exception:  # noqa: BLE001 - probe only
+        return False
+    return data.get("status") == "ok"
+
+
+def run_gui(host: str, port: int, *, attach: bool = False) -> None:
     try:
         import webview
     except Exception:  # noqa: BLE001
         print("未安装 pywebview（uv sync --extra gui）。已回退为浏览器模式。")
+        if attach:
+            import webbrowser
+
+            webbrowser.open(f"http://{host}:{port}")
+            return
         run_server(host, port)
         return
 
-    settings = Settings()
-    _setup_logging(settings)
     _set_windows_app_id()
-    app = create_app(settings)
-    config = uvicorn.Config(app, host=host, port=port, log_level="warning")
-    server = uvicorn.Server(config)
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
+    server: uvicorn.Server | None = None
+    if not attach:
+        settings = Settings()
+        app = create_app(settings)
+        config = uvicorn.Config(app, host=host, port=port, log_level="warning")
+        server = uvicorn.Server(config)
+        thread = threading.Thread(target=server.run, daemon=True)
+        thread.start()
 
-    deadline = time.time() + 20
-    while not server.started and time.time() < deadline:
-        time.sleep(0.15)
-    if not server.started:
-        raise SystemExit("AgentBoard 后端启动超时")
+        # First run may import a large project / migrate the DB; 60s avoids
+        # reporting a false failure while the backend is still starting.
+        deadline = time.time() + 60
+        while not server.started and time.time() < deadline:
+            time.sleep(0.15)
+        if not server.started:
+            server.should_exit = True
+            raise SystemExit(
+                f"AgentBoard 后端启动超时（端口 {port}）。"
+                "请确认端口未被其他程序占用，或查看数据目录下的 logs\\agentboard.log。"
+            )
 
     width, height, x, y = _window_geometry()
     webview.create_window(
@@ -129,12 +134,27 @@ def run_gui(host: str, port: int) -> None:
     )
     icon = _window_icon()
     webview.start(icon=str(icon) if icon else None)
-    server.should_exit = True
+    if server is not None:
+        server.should_exit = True
 
 
-def run_server(host: str, port: int) -> None:
+def run_server(host: str, port: int, *, reload: bool = False) -> None:
     settings = Settings()
-    _setup_logging(settings)
+    if reload and not getattr(sys, "frozen", False):
+        # Reload needs an import string + factory; the worker calls create_app()
+        # again, which also reuses the same data dir / launcher resolution.
+        uvicorn.run(
+            "agentboard.app:create_app",
+            factory=True,
+            host=host,
+            port=port,
+            log_level="info",
+            reload=True,
+            reload_dirs=[str(Path(__file__).resolve().parent)],
+            reload_includes=["*.py"],
+            reload_delay=0.4,
+        )
+        return
     uvicorn.run(create_app(settings), host=host, port=port, log_level="info")
 
 
@@ -315,6 +335,14 @@ def cli() -> None:
             "--port", type=int, default=int(os.environ.get("AGENTBOARD_PORT", DEFAULT_PORT))
         )
         cmd.add_argument("--strict-port", action="store_true")
+    sub.choices["serve"].add_argument(
+        "--reload", action="store_true", help="开发模式：后端代码变更后自动重启"
+    )
+    sub.choices["gui"].add_argument(
+        "--attach",
+        action="store_true",
+        help="只打开桌面窗口，连接到已运行的 AgentBoard 后端",
+    )
     diagnose = sub.add_parser("api-diagnose")
     diagnose.add_argument("image", nargs="?", default="")
     diagnose.add_argument("--text", default="")
@@ -348,11 +376,23 @@ def cli() -> None:
         return
     host = getattr(args, "host", "127.0.0.1")
     preferred = getattr(args, "port", DEFAULT_PORT)
-    port = preferred if getattr(args, "strict_port", False) else _resolve_port(host, preferred)
+    attach = bool(getattr(args, "attach", False))
+    if attach and not _agentboard_ready(host, preferred):
+        raise SystemExit(f"没有检测到 AgentBoard 后端：http://{host}:{preferred}")
+    if command == "gui" and not attach and _agentboard_ready(host, preferred):
+        # A dev server or an earlier client already owns the port: reuse it
+        # instead of failing to bind a second backend.
+        run_gui(host, preferred, attach=True)
+        return
+    port = (
+        preferred
+        if (attach or getattr(args, "strict_port", False))
+        else _resolve_port(host, preferred)
+    )
     if command == "serve":
-        run_server(host, port)
+        run_server(host, port, reload=bool(getattr(args, "reload", False)))
     else:
-        run_gui(host, port)
+        run_gui(host, port, attach=attach)
 
 
 if __name__ == "__main__":

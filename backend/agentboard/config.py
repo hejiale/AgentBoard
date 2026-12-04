@@ -1,6 +1,7 @@
 """Local settings, paths and token handling.
 
-Everything AgentBoard owns lives under ``%LOCALAPPDATA%\\AgentBoard`` by default.
+The data dir is resolved as ``AGENTBOARD_HOME`` → ``launcher.json`` →
+``D:\\AgentBoardData`` (when D: exists) → ``%LOCALAPPDATA%\\AgentBoard``.
 The OpenCode config directory is discovered at runtime through the CLI, never
 hard-coded.
 """
@@ -8,10 +9,13 @@ hard-coded.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import secrets
+import sys
 import threading
 from datetime import datetime
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
@@ -19,11 +23,65 @@ APP_NAME = "AgentBoard"
 DEFAULT_PORT = 8787
 
 
-def _default_home() -> Path:
+def _local_app_base() -> Path | None:
     base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
+    return Path(base) if base else None
+
+
+def _default_home() -> Path:
+    """Prefer D:\\AgentBoardData when D: exists, then LOCALAPPDATA."""
+    candidates: list[Path] = []
+    if Path("D:/").is_dir():
+        candidates.append(Path("D:/AgentBoardData"))
+    base = _local_app_base()
     if base:
-        return Path(base) / APP_NAME
-    return Path.home() / f".{APP_NAME.lower()}"
+        candidates.append(base / APP_NAME)
+    candidates.append(Path.home() / f".{APP_NAME.lower()}")
+    for candidate in candidates:
+        try:
+            candidate.mkdir(parents=True, exist_ok=True)
+            return candidate
+        except OSError:
+            continue
+    return candidates[-1]
+
+
+def launcher_config_path() -> Path:
+    """Pointer file kept outside the data dir so the data dir can move."""
+    base = _local_app_base()
+    root = base / APP_NAME if base else Path.home() / f".{APP_NAME.lower()}"
+    return root / "launcher.json"
+
+
+def read_launcher_home() -> str:
+    path = launcher_config_path()
+    if not path.is_file():
+        return ""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    return str(data.get("home") or "").strip()
+
+
+def write_launcher_home(home: str | Path) -> Path:
+    path = launcher_config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data: dict[str, Any] = {}
+    if path.is_file():
+        try:
+            stored = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(stored, dict):
+                data = stored
+        except (OSError, json.JSONDecodeError):
+            pass
+    data["home"] = str(Path(home).expanduser().resolve())
+    path.write_text(
+        json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    return path
 
 
 def _merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
@@ -40,10 +98,24 @@ class Settings:
     """Mutable local settings persisted as JSON."""
 
     def __init__(self, home: str | Path | None = None) -> None:
-        raw_home = home or os.environ.get("AGENTBOARD_HOME") or _default_home()
+        if home:
+            raw_home = home
+            self.home_source = "explicit"
+        elif os.environ.get("AGENTBOARD_HOME"):
+            raw_home = os.environ["AGENTBOARD_HOME"]
+            self.home_source = "env"
+        else:
+            launcher_home = read_launcher_home()
+            if launcher_home:
+                raw_home = launcher_home
+                self.home_source = "launcher"
+            else:
+                raw_home = _default_home()
+                self.home_source = "default"
         self.home = Path(raw_home).expanduser().resolve()
         self._lock = threading.RLock()
 
+        self.launcher_path = launcher_config_path()
         self.config_path = self.home / "config.json"
         self.token_path = self.home / "token"
         self.manifest_path = self.home / "manifest.json"
@@ -325,3 +397,31 @@ class Settings:
             return int(self.browser.get("port") or 9333)
         except (TypeError, ValueError):
             return 9333
+
+
+def setup_logging(settings: Settings) -> None:
+    """Configure file + stderr logging once per process.
+
+    Kept here (instead of ``main``) so ``uvicorn --reload`` workers also log to
+    the data dir, not only the parent reloader process.
+    """
+    root = logging.getLogger()
+    target = (settings.logs_dir / "agentboard.log").resolve()
+    for handler in root.handlers:
+        base = getattr(handler, "baseFilename", None)
+        if base and Path(base).resolve() == target:
+            return
+    root.setLevel(logging.INFO)
+    formatter = logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s")
+    file_handler = RotatingFileHandler(
+        target,
+        maxBytes=2_000_000,
+        backupCount=3,
+        encoding="utf-8",
+    )
+    file_handler.setFormatter(formatter)
+    root.addHandler(file_handler)
+    if sys.stderr is not None:
+        stream_handler = logging.StreamHandler(sys.stderr)
+        stream_handler.setFormatter(formatter)
+        root.addHandler(stream_handler)

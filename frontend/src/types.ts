@@ -432,7 +432,20 @@ export interface SettingsData {
       viewport: { width: number; height: number };
     };
   };
+  dataDir: string;
+  homeSource: 'explicit' | 'env' | 'launcher' | 'default' | string;
+  launcherPath: string;
+  envHome: string;
   discovered: { configDir: string; referenceExists: boolean };
+}
+
+export interface LogData {
+  name: string;
+  path: string;
+  exists: boolean;
+  text: string;
+  size: number;
+  modifiedAt: string | null;
 }
 
 export interface ProjectsState {

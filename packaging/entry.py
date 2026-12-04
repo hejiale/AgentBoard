@@ -2,8 +2,9 @@
 
 PyInstaller starts this file directly. It:
 - restores stdout/stderr for windowed builds (uvicorn/logging expect streams);
-- picks the existing AgentBoard data directory when the user did not set one;
-- then hands over to the normal ``agentboard gui`` CLI.
+- hands over to the normal ``agentboard gui`` CLI. The data dir is resolved by
+  ``agentboard.config.Settings`` (env > launcher.json > D:\\AgentBoardData >
+  LOCALAPPDATA) so the UI can move it without special-case frozen logic.
 """
 
 from __future__ import annotations
@@ -43,19 +44,6 @@ def _print_cli_usage() -> None:
     )
 
 
-def _prepare_home() -> None:
-    if os.environ.get("AGENTBOARD_HOME"):
-        return
-    candidates = [
-        Path(r"D:\AgentBoardData"),
-        Path(os.environ.get("LOCALAPPDATA", "")) / "AgentBoard",
-    ]
-    for candidate in candidates:
-        if candidate.is_dir():
-            os.environ["AGENTBOARD_HOME"] = str(candidate)
-            return
-
-
 def main() -> None:
     error_log = Path(os.environ.get("TEMP", ".")) / "agentboard-client-error.log"
     try:
@@ -64,7 +52,6 @@ def main() -> None:
         pass
     try:
         _prepare_streams()
-        _prepare_home()
         from agentboard.cli_dispatch import dispatch
 
         if dispatch(sys.argv[1:]):

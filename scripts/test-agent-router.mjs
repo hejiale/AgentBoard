@@ -1,7 +1,28 @@
+import { existsSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-const home = process.env.AGENTBOARD_HOME || 'D:\\AgentBoardData';
+function resolveHome() {
+  if (process.env.AGENTBOARD_HOME) return process.env.AGENTBOARD_HOME;
+  const base = process.env.LOCALAPPDATA || process.env.APPDATA;
+  if (base) {
+    const launcher = join(base, 'AgentBoard', 'launcher.json');
+    if (existsSync(launcher)) {
+      try {
+        const data = JSON.parse(readFileSync(launcher, 'utf8'));
+        if (data.home) return data.home;
+      } catch {
+        // fall through to defaults
+      }
+    }
+  }
+  if (existsSync('D:\\')) return 'D:\\AgentBoardData';
+  if (base) return join(base, 'AgentBoard');
+  return join(homedir(), '.agentboard');
+}
+
+const home = resolveHome();
 const routeFile =
   process.env.AGENTBOARD_AGENT_ROUTES || join(home, 'agent-routes.json');
 

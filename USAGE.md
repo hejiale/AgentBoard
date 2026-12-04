@@ -87,7 +87,7 @@ pnpm --dir frontend install
 # 桌面客户端：首次会自动构建前端
 .\scripts\client.ps1          # 或双击 scripts\client.bat
 
-# 开发模式：后端 :8787 + Vite :5199，自动用 Edge 打开
+# 开发模式：后端 --reload + Vite HMR :5199，自动用 Edge 打开
 .\scripts\dev.ps1
 
 # 只构建前端 / 打包独立客户端
@@ -106,14 +106,15 @@ pnpm --dir frontend install
 - 整个 `dist-client\AgentBoard\` 目录一起拷贝，不要只拷 exe；
 - 日常双击 `AgentBoard.exe`；`AgentBoardCLI.exe` 由程序自动调用，不要手动双击；
 - 重新构建前先关闭客户端，避免 DLL 被占用；
-- 客户端固定 `127.0.0.1:8787`，已有实例时 `client.ps1` 会提示并退出。
+- 客户端固定 `127.0.0.1:8787`；如果已有后端在跑，`AgentBoard.exe` 会直接 attach 打开窗口；如果已有客户端窗口，`client.ps1` 会提示并退出。
 
 ### 1.3 环境体检
 
 打开客户端先看两个地方：
 
 1. **概览**：OpenCode 版本、全局配置目录、数据目录、当前项目、Agent / Skill 数量、Doctor 摘要；
-2. **环境体检**：逐项检查并给出路径。
+2. **环境体检**：逐项检查并给出路径；
+3. **顶栏「日志」**：直接查看后端、api-doctor、路由日志，可自动刷新和打开日志目录；侧边栏底部显示后端版本与前端构建时间，便于识别旧包。
 
 常见检查项：OpenCode CLI、全局配置目录、项目目录、`opencode.jsonc`、Node / pnpm、Playwright、Microsoft Edge。有 `error` 先处理，`warn` 可以继续但要知道影响。
 
@@ -124,7 +125,7 @@ pnpm --dir frontend install
 3. 显示名称可留空，默认使用目录名；
 4. 点击 **加入项目**。
 
-规则：路径必须是已存在的目录；AgentBoard 只记录路径，不移动项目；第一个加入的项目自动成为当前项目；项目级副本放在 `D:\AgentBoardData\projects\<projectId>\`。
+规则：路径必须是已存在的目录；AgentBoard 只记录路径，不移动项目；第一个加入的项目自动成为当前项目；项目级副本放在当前数据目录的 `projects\<projectId>\`（默认 `D:\AgentBoardData`）。数据目录可在「设置」里修改，重启后生效。
 
 ### 1.5 导入项目内配置（同步）
 
@@ -213,7 +214,7 @@ opencode mcp list   # 应看到 ab-kb connected
 **新建**
 
 1. 点击 **新建 Agent**，可选模板（`bw-fe`、`bw-ui`、`bw-fe-review`、`bw-fe-i18n`、`api-doctor`）；
-2. 填写 Agent ID、作用域、项目、描述、关联 Skills、模式、能力、触发规则、允许 / 禁止路径、负责人 / 版本、权限规则、System Prompt；
+2. 填写 Agent ID、作用域、项目、描述、关联 Skills、模式、能力、触发规则、允许 / 禁止路径、负责人 / 版本、权限规则、System Prompt；模型可从 `opencode models` 下拉选择，也可以直接输入；
 3. 可用 **AI 生成 / 优化** 生成正文；
 4. 点击 **校验**，预览 Markdown、目标路径、同名文件与警告；
 5. 点击 **保存并应用**。

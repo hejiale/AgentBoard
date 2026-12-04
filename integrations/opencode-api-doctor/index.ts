@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
-import { existsSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { appendFile, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
@@ -25,9 +25,20 @@ function resolvePython(): string {
 
 function resolveHome(): string {
   if (process.env.AGENTBOARD_HOME) return process.env.AGENTBOARD_HOME
+  const base = process.env.LOCALAPPDATA || process.env.APPDATA
+  if (base) {
+    const launcher = join(base, "AgentBoard", "launcher.json")
+    if (existsSync(launcher)) {
+      try {
+        const data = JSON.parse(readFileSync(launcher, "utf8")) as { home?: string }
+        if (data.home) return data.home
+      } catch {
+        // fall through to defaults
+      }
+    }
+  }
   const preferred = "D:\\AgentBoardData"
   if (existsSync(preferred)) return preferred
-  const base = process.env.LOCALAPPDATA || process.env.APPDATA
   if (base) return join(base, "AgentBoard")
   return join(process.env.USERPROFILE || process.env.HOME || ".", ".agentboard")
 }

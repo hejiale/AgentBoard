@@ -1,8 +1,10 @@
-$ErrorActionPreference = "Stop"
+﻿$ErrorActionPreference = "Stop"
 
 $root = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $root "dist-client\AgentBoard\AgentBoard.exe"
 $buildScript = Join-Path $PSScriptRoot "build-client.ps1"
+. (Join-Path $PSScriptRoot "_home.ps1")
+$dataHome = Get-AgentBoardHome
 
 $running = Get-Process AgentBoard -ErrorAction SilentlyContinue
 if ($running) {
@@ -50,7 +52,7 @@ for ($i = 0; $i -lt 80; $i++) {
 }
 
 if (-not $ready) {
-  throw "AgentBoard started but /api/health did not become ready. Check logs under D:\AgentBoardData\logs."
+  throw "AgentBoard started but /api/health did not become ready. Check logs under $dataHome\logs."
 }
 
 Write-Host "Rebuilt and restarted: $exe"

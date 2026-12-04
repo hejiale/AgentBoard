@@ -8,7 +8,8 @@
 - 侧边栏「同步」入口暂时隐藏，页面保留在 `#/sync`；
 - Skill 读取异常新增检测与修复：`corrupted` / `validFrontmatter` 标记、单条「尝试修复」、列表「修复全部」、从备份 / 项目源恢复；
 - 同步导入后自动校验 Skill 文件流，异常时用项目源重写；
-- 后端测试增至 **118 个**；
+- 本地开发回环优化：`dev.ps1` 后端 `--reload`、`client.ps1` 检测前端源码变更、数据目录可在设置页切换、顶栏运行日志抽屉、Agent 模型下拉；
+- 后端测试增至 **121 个**；
 - DLP / 安全软件导致打包客户端读到加密文件流的问题，已在产品内增加提示和修复路径。
 
 ---
@@ -139,7 +140,7 @@ Profile 存在 Agent 同目录的 `<id>.agentboard.json`，不写入 OpenCode fr
 
 | 项目 | 结果 |
 |---|---|
-| 后端测试 | **118 个用例**（其中 1 个 Windows 文件锁用例首次失败、重跑通过） |
+| 后端测试 | **121 个用例**（其中 1 个 Windows 文件锁用例首次失败、重跑通过） |
 | 前端构建 | `tsc -b && vite build` 通过 |
 | 前端产物 | JS 约 1.30 MB（gzip 约 405 KB），单 chunk 偏大 |
 | 路由 fixture | 20 / 20 通过 |
@@ -181,7 +182,7 @@ Profile 存在 Agent 同目录的 `<id>.agentboard.json`，不写入 OpenCode fr
 
 ### P0-1：缺少 Agent 行为评测
 
-- 118 个后端测试覆盖 API / 存储 / 索引 / OCR / Profile 校验，不覆盖 Agent 行为质量；
+- 121 个后端测试覆盖 API / 存储 / 索引 / OCR / Profile 校验，不覆盖 Agent 行为质量；
 - 20 个路由 fixture 只验证“输入 → Agent”，不验证“Agent 做得好不好”；
 - 修改 body、Skill、模型后，没有一次通过率、人工干预次数、返工率等指标。
 
@@ -290,7 +291,7 @@ Profile 存在 Agent 同目录的 `<id>.agentboard.json`，不写入 OpenCode fr
 | 保存 → reload 成功耗时 | 秒级 | < 5s |
 | 回滚成功率 | 有机制 | 100% |
 | Agent 版本 → 结果可追溯率 | 无 | > 80% |
-| 后端测试 | 118 个 | 保持并通过 CI |
+| 后端测试 | 121 个 | 保持并通过 CI |
 | Agent / Skill 读取异常 | 已有检测与修复 | 0 次静默覆盖 |
 | 文档与模板一致性 | 已同步 | 发布前 100% 对齐 |
 

@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { App as AntApp, Button, ConfigProvider, Result, Spin, theme } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import { bootstrap, type SessionBootstrap } from './api';
 import Shell from './components/Shell';
+import ErrorBoundary from './components/ErrorBoundary';
 
 const appTheme = {
   algorithm: theme.defaultAlgorithm,
@@ -36,6 +37,43 @@ const appTheme = {
     Tag: { defaultBg: '#f4f1e7' },
   },
 };
+
+function GlobalErrorReporter() {
+  const { message } = AntApp.useApp();
+  const last = useRef<{ key: string; at: number } | null>(null);
+
+  useEffect(() => {
+    const report = (key: string, text: string) => {
+      const now = Date.now();
+      if (last.current && last.current.key === key && now - last.current.at < 3000) {
+        return;
+      }
+      last.current = { key, at: now };
+      message.error(text);
+    };
+    const onError = (event: ErrorEvent) => {
+      const text = event.message || '';
+      if (!text || /ResizeObserver loop/i.test(text)) return;
+      report(text, `运行错误：${text}`);
+    };
+    const onRejection = (event: PromiseRejectionEvent) => {
+      const reason = event.reason as { message?: string } | string | undefined;
+      const text =
+        typeof reason === 'string'
+          ? reason
+          : reason?.message || String(reason ?? '未知异常');
+      report(text, `未处理异常：${text}`);
+    };
+    window.addEventListener('error', onError);
+    window.addEventListener('unhandledrejection', onRejection);
+    return () => {
+      window.removeEventListener('error', onError);
+      window.removeEventListener('unhandledrejection', onRejection);
+    };
+  }, [message]);
+
+  return null;
+}
 
 function Boot({ error, onRetry }: { error: string; onRetry: () => void }) {
   if (!error) {
@@ -83,11 +121,14 @@ export default function App() {
   return (
     <ConfigProvider locale={zhCN} theme={appTheme}>
       <AntApp>
-        {session ? (
-          <Shell session={session} onSessionRefresh={() => setAttempt((n) => n + 1)} />
-        ) : (
-          <Boot error={error} onRetry={() => setAttempt((n) => n + 1)} />
-        )}
+        <GlobalErrorReporter />
+        <ErrorBoundary resetKey={session ? 'shell' : 'boot'}>
+          {session ? (
+            <Shell session={session} onSessionRefresh={() => setAttempt((n) => n + 1)} />
+          ) : (
+            <Boot error={error} onRetry={() => setAttempt((n) => n + 1)} />
+          )}
+        </ErrorBoundary>
       </AntApp>
     </ConfigProvider>
   );

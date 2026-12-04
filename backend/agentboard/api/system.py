@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import os
 import shutil
+import subprocess
+import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 
+from agentboard import __version__ as APP_VERSION
 from agentboard.api.deps import get_generation_jobs, get_opencode, get_settings
-from agentboard.config import Settings
+from agentboard.config import DEFAULT_PORT, Settings, write_launcher_home
 from agentboard.schemas import (
     SettingsPayload,
     SkillGeneratePayload,
@@ -31,6 +36,7 @@ router = APIRouter(tags=["system"])
 
 @router.get("/session")
 def session(
+    request: Request,
     settings: Settings = Depends(get_settings),
     opencode: OpenCodeService = Depends(get_opencode),
 ) -> dict[str, Any]:
@@ -38,6 +44,8 @@ def session(
     return {
         "token": settings.token,
         "version": opencode.version(),
+        "appVersion": APP_VERSION,
+        "backendPort": request.url.port or int(os.environ.get("AGENTBOARD_PORT", DEFAULT_PORT)),
         "dataDir": str(settings.home),
         "referenceRoot": str(settings.reference_root) if settings.reference_root else "",
         "projectRoot": str(settings.reference_root) if settings.reference_root else "",
@@ -93,6 +101,10 @@ def read_settings(
 ) -> dict[str, Any]:
     return {
         "settings": settings.data,
+        "dataDir": str(settings.home),
+        "homeSource": settings.home_source,
+        "launcherPath": str(settings.launcher_path),
+        "envHome": os.environ.get("AGENTBOARD_HOME", ""),
         "discovered": {
             "configDir": str(opencode.config_dir()),
             "referenceExists": bool(
@@ -110,9 +122,29 @@ def write_settings(
 ) -> dict[str, Any]:
     patch: dict[str, Any] = {}
     warnings: list[str] = []
+    restart_required = False
     previous_config_dir = (
         opencode.config_dir() if payload.opencodeConfigDir is not None else None
     )
+    if payload.dataDir is not None:
+        raw_data_dir = payload.dataDir.strip()
+        if raw_data_dir:
+            target = Path(raw_data_dir).expanduser().resolve()
+            try:
+                target.mkdir(parents=True, exist_ok=True)
+                probe = target / ".agentboard-write-test"
+                probe.write_text("ok", encoding="utf-8")
+                probe.unlink()
+            except OSError as exc:
+                raise ValueError(f"数据目录不可写：{target}（{exc}）") from exc
+            if target != settings.home:
+                if os.environ.get("AGENTBOARD_HOME", "").strip():
+                    warnings.append(
+                        "当前进程设置了 AGENTBOARD_HOME，环境变量优先；"
+                        "请先移除该变量，重启后数据目录设置才会生效。"
+                    )
+                write_launcher_home(target)
+                restart_required = True
     if payload.projectRoot is not None:
         raw = payload.projectRoot.strip()
         if raw:
@@ -145,26 +177,108 @@ def write_settings(
     if browser_patch:
         patch["browser"] = browser_patch
 
-    settings.update(patch)
-    opencode.paths(refresh=True)
-    if payload.opencodeConfigDir is not None:
-        try:
-            new_config_dir = opencode.config_dir()
-        except Exception:  # noqa: BLE001
-            new_config_dir = previous_config_dir
-        if new_config_dir != previous_config_dir:
-            result = opencode.handle_config_dir_change()
-            if not result.get("ok"):
-                warnings.append(
-                    "OpenCode 配置目录已保存，但 overlay 迁移或 reload 未成功："
-                    f"{result.get('output') or '未知原因'}"
-                )
-    return {"ok": True, "settings": settings.data, "warnings": warnings}
+    if patch:
+        settings.update(patch)
+        opencode.paths(refresh=True)
+        if payload.opencodeConfigDir is not None:
+            try:
+                new_config_dir = opencode.config_dir()
+            except Exception:  # noqa: BLE001
+                new_config_dir = previous_config_dir
+            if new_config_dir != previous_config_dir:
+                result = opencode.handle_config_dir_change()
+                if not result.get("ok"):
+                    warnings.append(
+                        "OpenCode 配置目录已保存，但 overlay 迁移或 reload 未成功："
+                        f"{result.get('output') or '未知原因'}"
+                    )
+    return {
+        "ok": True,
+        "settings": settings.data,
+        "warnings": warnings,
+        "restartRequired": restart_required,
+    }
 
 
 @router.post("/reload")
 def reload_config(opencode: OpenCodeService = Depends(get_opencode)) -> dict[str, Any]:
     return opencode.reload()
+
+
+LOG_FILES = {
+    "agentboard": "agentboard.log",
+    "api-doctor": "opencode-api-doctor.log",
+    "agent-router": "agent-router.log",
+}
+
+
+@router.get("/logs")
+def read_logs(
+    name: str = Query(default="agentboard"),
+    lines: int = Query(default=300, ge=20, le=2000),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    filename = LOG_FILES.get(name)
+    if filename is None:
+        raise ValueError(f"未知日志：{name}")
+    path = settings.logs_dir / filename
+    if not path.is_file():
+        return {
+            "name": name,
+            "path": str(path),
+            "exists": False,
+            "text": "",
+            "size": 0,
+            "modifiedAt": None,
+        }
+    try:
+        content = path.read_text(encoding="utf-8", errors="replace")
+        stat = path.stat()
+    except OSError as exc:
+        raise ValueError(f"读取日志失败：{exc}") from exc
+    return {
+        "name": name,
+        "path": str(path),
+        "exists": True,
+        "text": "\n".join(content.splitlines()[-lines:]),
+        "size": stat.st_size,
+        "modifiedAt": datetime.fromtimestamp(stat.st_mtime).isoformat(timespec="seconds"),
+    }
+
+
+def _reveal_path(path: Path) -> None:
+    try:
+        if sys.platform == "win32":
+            os.startfile(str(path))  # type: ignore[attr-defined]
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(path)])
+        else:
+            subprocess.Popen(["xdg-open", str(path)])
+    except Exception as exc:  # surfaced as a 400 to the UI
+        raise ValueError(f"无法打开目录：{exc}") from exc
+
+
+@router.post("/reveal/{kind}")
+def reveal(
+    kind: str,
+    settings: Settings = Depends(get_settings),
+    opencode: OpenCodeService = Depends(get_opencode),
+) -> dict[str, Any]:
+    targets = {
+        "data": settings.home,
+        "logs": settings.logs_dir,
+        "tests": settings.tests_dir,
+        "shots": settings.shots_dir,
+        "browser-profile": settings.profile_dir,
+        "opencode": Path(opencode.config_dir()),
+    }
+    path = targets.get(kind)
+    if path is None:
+        raise ValueError(f"未知目录：{kind}")
+    if not path.exists():
+        raise ValueError(f"目录不存在：{path}")
+    _reveal_path(path)
+    return {"ok": True, "path": str(path)}
 
 
 @router.get("/models")

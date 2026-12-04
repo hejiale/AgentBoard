@@ -29,7 +29,7 @@ from agentboard.api import (
     system,
     test_cases,
 )
-from agentboard.config import Settings
+from agentboard.config import Settings, setup_logging
 from agentboard.services.api_index import ApiIndexStore
 from agentboard.services.backup import BackupStore
 from agentboard.services.browser import BrowserError, BrowserManager
@@ -71,6 +71,8 @@ def _static_dir() -> Path:
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
+    if settings.home_source != "explicit":
+        setup_logging(settings)
     backups = BackupStore(settings)
     opencode = OpenCodeService(settings, backups)
     generation_jobs = GenerationJobStore(opencode)
@@ -202,7 +204,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             {
                 "detail": (
                     f"接口不存在：/api/{full_path}。"
-                    "如果界面刚更新过，请关闭 AgentBoard 窗口后重新运行 client.ps1 以重启后端。"
+                    "如果刚拉取过代码，请执行 scripts\\rebuild.ps1（源码）或 "
+                    "scripts\\build-client.ps1（打包客户端），只重启旧进程不会更新前端产物。"
                 )
             },
             status_code=404,

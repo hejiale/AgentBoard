@@ -41,4 +41,4 @@ if (-not (Test-Path $exe) -or -not (Test-Path $cli)) {
 
 Write-Host ""
 Write-Host "Done: $exe"
-Write-Host "Double-click the exe. It uses D:\AgentBoardData when present, or AGENTBOARD_HOME."
+Write-Host "Double-click the exe. Data dir priority: AGENTBOARD_HOME > launcher.json > D:\AgentBoardData > LOCALAPPDATA\AgentBoard."

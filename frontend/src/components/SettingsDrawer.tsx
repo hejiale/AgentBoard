@@ -1,6 +1,11 @@
 import { useEffect, useState } from 'react';
 import { App as AntApp, Alert, Button, Drawer, Form, Input, InputNumber, Space, Tag } from 'antd';
-import { api, putJson } from '../api';
+import {
+  FileTextOutlined,
+  FolderOpenOutlined,
+  SettingOutlined,
+} from '@ant-design/icons';
+import { api, postJson, putJson } from '../api';
 import type { SettingsData } from '../types';
 
 interface Props {
@@ -23,6 +28,7 @@ export default function SettingsDrawer({ open, onClose, onSaved }: Props) {
       .then((result) => {
         setData(result);
         form.setFieldsValue({
+          dataDir: result.dataDir,
           opencodeConfigDir: result.settings.opencodeConfigDir,
           browserPort: result.settings.browser.port ?? 9333,
           viewportWidth: result.settings.browser.viewport?.width ?? 1280,
@@ -37,7 +43,11 @@ export default function SettingsDrawer({ open, onClose, onSaved }: Props) {
     const values = await form.validateFields();
     setSaving(true);
     try {
-      const result = await putJson<{ warnings: string[] }>('/settings', {
+      const result = await putJson<{
+        warnings: string[];
+        restartRequired?: boolean;
+      }>('/settings', {
+        dataDir: values.dataDir ?? '',
         opencodeConfigDir: values.opencodeConfigDir ?? '',
         browserPort: values.browserPort,
         viewportWidth: values.viewportWidth,
@@ -46,12 +56,24 @@ export default function SettingsDrawer({ open, onClose, onSaved }: Props) {
       if (result.warnings?.length) {
         result.warnings.forEach((warning) => message.warning(warning));
       }
-      message.success('设置已保存');
+      if (result.restartRequired) {
+        message.warning('数据目录已保存，关闭并重新启动 AgentBoard 后生效');
+      } else {
+        message.success('设置已保存');
+      }
       onSaved();
     } catch (err) {
       message.error((err as Error).message);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const reveal = async (kind: string) => {
+    try {
+      await postJson(`/reveal/${kind}`, {});
+    } catch (err) {
+      message.error((err as Error).message);
     }
   };
 
@@ -78,6 +100,10 @@ export default function SettingsDrawer({ open, onClose, onSaved }: Props) {
         description={
           <div className="text-[12px] leading-6">
             <div>
+              数据目录：
+              <span className="ab-code ml-1">{data?.dataDir ?? '—'}</span>
+            </div>
+            <div>
               OpenCode 全局配置：
               <span className="ab-code ml-1">{data?.discovered.configDir ?? '—'}</span>
             </div>
@@ -85,7 +111,49 @@ export default function SettingsDrawer({ open, onClose, onSaved }: Props) {
           </div>
         }
       />
+      {data?.homeSource === 'env' && (
+        <Alert
+          type="warning"
+          showIcon
+          className="mb-4"
+          message="当前数据目录由 AGENTBOARD_HOME 决定"
+          description={`${data.envHome}；修改下方数据目录不会生效，请先移除该环境变量。`}
+        />
+      )}
       <Form form={form} layout="vertical" disabled={loading}>
+        <Form.Item
+          label="数据目录"
+          name="dataDir"
+          extra="修改后需重启 AgentBoard；不会自动搬迁旧数据，AGENTBOARD_HOME 环境变量优先。"
+        >
+          <Input placeholder={'例如 D:\\AgentBoardData'} className="ab-code" />
+        </Form.Item>
+        <div className="mb-5 flex flex-wrap gap-2">
+          <Button
+            size="small"
+            icon={<FolderOpenOutlined />}
+            disabled={!data}
+            onClick={() => reveal('data')}
+          >
+            数据目录
+          </Button>
+          <Button
+            size="small"
+            icon={<FileTextOutlined />}
+            disabled={!data}
+            onClick={() => reveal('logs')}
+          >
+            日志目录
+          </Button>
+          <Button
+            size="small"
+            icon={<SettingOutlined />}
+            disabled={!data}
+            onClick={() => reveal('opencode')}
+          >
+            OpenCode 配置
+          </Button>
+        </div>
         <Form.Item
           label="OpenCode 配置目录"
           name="opencodeConfigDir"

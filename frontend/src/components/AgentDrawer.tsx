@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   App as AntApp,
+  AutoComplete,
   Button,
   Drawer,
   Form,
@@ -145,6 +146,8 @@ export default function AgentDrawer({
   const [skillOptions, setSkillOptions] = useState<AgentSkillOption[]>([]);
   const [missingSkills, setMissingSkills] = useState<AgentSkillRef[]>([]);
   const [skillsLoading, setSkillsLoading] = useState(false);
+  const [modelOptions, setModelOptions] = useState<string[]>([]);
+  const [modelsLoading, setModelsLoading] = useState(false);
   const scopeValue = Form.useWatch('scope', form) as Scope | undefined;
   const projectIdValue = Form.useWatch('projectId', form) as string | null | undefined;
   const selectedSkillKeys = Form.useWatch('skills', form) as string[] | undefined;
@@ -242,6 +245,25 @@ export default function AgentDrawer({
     message,
     resetGeneration,
   ]);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    setModelsLoading(true);
+    api<{ models: string[] }>('/models')
+      .then((data) => {
+        if (!cancelled) setModelOptions(data.models ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setModelOptions([]);
+      })
+      .finally(() => {
+        if (!cancelled) setModelsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -708,9 +730,22 @@ export default function AgentDrawer({
                   <Form.Item
                     label="模型"
                     name="model"
-                    extra="可选，格式 provider/model 或 provider/model#variant"
+                    extra={
+                      modelsLoading
+                        ? '正在读取 opencode models…'
+                        : '来自 opencode models；也可以直接输入 provider/model#variant'
+                    }
                   >
-                    <Input placeholder="例如 anthropic/claude-sonnet-4" />
+                    <AutoComplete
+                      allowClear
+                      options={modelOptions.map((value) => ({ value }))}
+                      placeholder="例如 anthropic/claude-sonnet-4"
+                      filterOption={(input, option) =>
+                        String(option?.value ?? '')
+                          .toLowerCase()
+                          .includes(input.toLowerCase())
+                      }
+                    />
                   </Form.Item>
                   <Form.Item label="最大步骤数" name="steps">
                     <InputNumber min={1} max={200} className="!w-full" />

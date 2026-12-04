@@ -15,6 +15,8 @@ export class ApiError extends Error {
 export interface SessionBootstrap {
   token: string;
   version: string | null;
+  appVersion: string;
+  backendPort: number;
   dataDir: string;
   referenceRoot: string;
   projectRoot: string;

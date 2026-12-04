@@ -26,6 +26,21 @@ MCP_SCRIPTS = {
 }
 
 
+def _mcp_home_args(
+    settings: Settings, *, as_text: bool = False
+) -> list[str] | str:
+    """Only pin AGENTBOARD_HOME when the user pinned it themselves.
+
+    Default/launcher-based data dirs are resolved by the CLI at process start,
+    so MCP servers keep following the data dir chosen in the settings page.
+    """
+    if settings.home_source not in {"env", "explicit"}:
+        return "" if as_text else []
+    if as_text:
+        return f'--env "AGENTBOARD_HOME={settings.home}" '
+    return ["--env", f"AGENTBOARD_HOME={settings.home}"]
+
+
 def _repo_root() -> Path:
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
@@ -74,7 +89,7 @@ def integration_status(
         },
         "installHint": (
             "opencode mcp add ab-kb --global "
-            f'--env AGENTBOARD_HOME={settings.home} -- '
+            f"{_mcp_home_args(settings, as_text=True)}-- "
             f'"{scripts["ab-kb"]}"'
         ),
     }
@@ -130,8 +145,7 @@ def install_mcp_servers(
                     "add",
                     name,
                     "--global",
-                    "--env",
-                    f"AGENTBOARD_HOME={settings.home}",
+                    *_mcp_home_args(settings),
                     "--",
                     str(script),
                 ],

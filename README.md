@@ -7,6 +7,9 @@
 - 侧边栏「同步」入口暂时隐藏，页面仍可通过 `#/sync` 打开；
 - Agent / Skill 增加读取异常检测（`corrupted` / `validFrontmatter` 标记）；Skills 支持「尝试修复」与从备份恢复；
 - 同步导入后自动校验 Skill 文件流，异常时用项目源文件重写；
+- 本地开发：`dev.ps1` 后端 `--reload` + Vite HMR，`client.ps1` 检测前端源码变更后自动重建；
+- 设置页支持修改数据目录，并可直接打开数据 / 日志 / OpenCode 配置目录；顶栏新增运行日志抽屉；
+- 侧栏底部显示后端版本与前端构建时间，便于识别旧包；
 - 打包客户端在 DLP / 安全软件环境下的读文件问题已写入[已知限制](#已知限制)。
 
 日常操作流程见 [USAGE.md](./USAGE.md)，产品评估与路线图见 [README-PRODUCT.md](./README-PRODUCT.md)。
@@ -20,10 +23,10 @@
 uv sync --project backend --all-extras
 pnpm --dir frontend install
 
-# 启动桌面客户端（首次会自动构建前端）
+# 启动桌面客户端（前端源码有更新时自动重建）
 .\scripts\client.ps1          # 或双击 scripts\client.bat
 
-# 开发模式：后端 :8787 + Vite :5199，自动用 Edge 打开
+# 开发模式：后端 --reload + Vite HMR :5199，自动用 Edge 打开
 .\scripts\dev.ps1
 
 # 构建前端 / 打包独立 Windows 客户端
@@ -37,7 +40,7 @@ pnpm --dir frontend install
 .\scripts\check.ps1
 ```
 
-默认数据目录：`D:\AgentBoardData`，可用环境变量 `AGENTBOARD_HOME` 覆盖；直接运行后端且未设置时回退到 `%LOCALAPPDATA%\AgentBoard`。
+数据目录读取顺序：`AGENTBOARD_HOME` → `%LOCALAPPDATA%\AgentBoard\launcher.json`（设置页写入）→ `D:\AgentBoardData`（D 盘存在时）→ `%LOCALAPPDATA%\AgentBoard`。设置页可以修改数据目录，重启后生效。
 
 ### 独立客户端
 
@@ -49,6 +52,7 @@ dist-client\AgentBoard\AgentBoardCLI.exe   # CLI / MCP stdio 控制台
 - 整个 `dist-client\AgentBoard\` 目录一起拷贝，不要只拷 exe；
 - 双击 `AgentBoard.exe` 启动，不需要 Python / Node / 源码目录；
 - `AgentBoardCLI.exe` 由客户端、脚本包装器和 OpenCode 插件调用，不要手动双击；
+- 如果 8787 上已经有 AgentBoard 后端，`AgentBoard.exe` 会直接复用并只打开窗口，不会重复起后端；启动等待最长 60 秒；
 - Agent / Skill / reload 仍依赖本机 `opencode` CLI；
 - 构建包含 Playwright + RapidOCR，目录约 400MB；代码更新后重新执行一次 `build-client.ps1`。
 
@@ -292,7 +296,7 @@ D:\AgentBoardData\
 
 主要依赖：FastAPI / Uvicorn / Pydantic / httpx / PyYAML、Playwright（Edge 自动化）、`rapidocr-onnxruntime`（本地 OCR）、`opencv-python-headless`、`mcp>=2.3.0`、pywebview（可选 GUI）。
 
-设置页可配置：OpenCode 配置目录、CDP 端口、默认视口；项目目录在「项目」页管理。
+设置页可配置：数据目录、OpenCode 配置目录、CDP 端口、默认视口，并提供打开数据 / 日志 / OpenCode 配置目录的入口；项目目录在「项目」页管理。顶栏「日志」按钮可查看 `agentboard.log`、`opencode-api-doctor.log`、`agent-router.log`。
 
 后端 REST API 统一挂在 `/api` 下，除 `/api/session`、`/api/health` 外都需要请求头 `x-agentboard-token`。
 
@@ -306,7 +310,7 @@ node scripts\test-agent-router.mjs
 pnpm --dir frontend build
 ```
 
-当前：**118 个后端用例**、**20 个路由 fixture**，前端 `tsc -b && vite build` 通过。
+当前：**121 个后端用例**、**20 个路由 fixture**，前端 `tsc -b && vite build` 通过。
 
 覆盖范围：Agent / Skill / Command 写入、校验、回滚、项目切换与 overlay；Prompt CRUD、变量、版本恢复；测试用例与执行记录；知识库入库 / 检索 / 错误签名；接口索引；影响面与 checks；OCR；Agent Profile、路由表、路由预览与最近路由；Skills 读取异常检测与修复。
 

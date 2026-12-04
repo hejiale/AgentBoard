@@ -29,6 +29,9 @@ import Prompts from '../pages/Prompts';
 import Doctor from '../pages/Doctor';
 import History from '../pages/History';
 import SettingsDrawer from './SettingsDrawer';
+import LogsDrawer from './LogsDrawer';
+import ErrorBoundary from './ErrorBoundary';
+import { formatBuildTime } from '../utils';
 
 const ROUTES: Record<RouteKey, { label: string; hint: string; sub: string }> = {
   overview: { label: '概览', hint: 'STATUS', sub: '本机 OpenCode 与工作台状态' },
@@ -94,6 +97,7 @@ export default function Shell({ session, onSessionRefresh }: Props) {
   const { message, modal } = AntApp.useApp();
   const [route, setRoute] = useState<RouteKey>(readRoute);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [logsOpen, setLogsOpen] = useState(false);
   const [createSignal, setCreateSignal] = useState(0);
   const [switching, setSwitching] = useState(false);
   const [testDraft, setTestDraft] = useState<TestCaseDraft | null>(null);
@@ -267,6 +271,12 @@ export default function Shell({ session, onSessionRefresh }: Props) {
         </nav>
 
         <div className="shrink-0 px-4 pb-4 pt-4">
+          <div
+            className="mono-label mb-2 truncate px-1 text-[8px] text-[#6f857c]"
+            title={`后端 127.0.0.1:${session.backendPort} · 数据目录 ${session.dataDir}`}
+          >
+            v{session.appVersion} · UI {formatBuildTime(__AGENTBOARD_BUILD_TIME__)}
+          </div>
           <Button
             block
             ghost
@@ -306,6 +316,13 @@ export default function Shell({ session, onSessionRefresh }: Props) {
                 添加项目
               </Button>
             )}
+            <Tooltip title="运行日志">
+              <Button
+                size="small"
+                icon={<FileTextOutlined />}
+                onClick={() => setLogsOpen(true)}
+              />
+            </Tooltip>
             <Tooltip title="刷新应用">
               <Button
                 size="small"
@@ -323,11 +340,17 @@ export default function Shell({ session, onSessionRefresh }: Props) {
             key={`${route}:${session.activeProjectId}`}
             className="ab-fade-in mx-auto w-full max-w-[1400px] px-7 py-7"
           >
-            {page}
+            <ErrorBoundary
+              resetKey={`${route}:${session.activeProjectId}`}
+              onOpenLogs={() => setLogsOpen(true)}
+            >
+              {page}
+            </ErrorBoundary>
           </div>
         </main>
       </div>
 
+      <LogsDrawer open={logsOpen} onClose={() => setLogsOpen(false)} />
       <SettingsDrawer
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}

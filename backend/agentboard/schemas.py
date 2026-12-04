@@ -248,6 +248,7 @@ class McpInstallPayload(BaseModel):
 class SettingsPayload(BaseModel):
     projectRoot: str | None = None
     opencodeConfigDir: str | None = None
+    dataDir: str | None = Field(default=None, max_length=1000)
     browserPort: int | None = Field(default=None, ge=1024, le=65535)
     viewportWidth: int | None = Field(default=None, ge=320, le=3840)
     viewportHeight: int | None = Field(default=None, ge=240, le=2160)
