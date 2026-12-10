@@ -108,9 +108,9 @@ D:\AgentBoardData\projects\<projectId>\commands\
 <project>/commands/**/*.md
 ```
 
-先扫描差异，展示「新增 / 修改 / 仅 AgentBoard 有 / 相同」，再执行导入。默认只新增和覆盖；删除仅 AgentBoard 有的条目需要单独勾选。所有覆盖和删除都会先备份到 `migrations/`，项目内原文件保留。
+先扫描差异，展示「新增 / 描述变更 / 描述乱码 / 仅 AgentBoard 有 / 相同」，再执行导入。Agent / Skill 只比较 frontmatter 的 `description`：描述变了就先更新描述，再由 AI 在后台重新生成正文；描述乱码或缺失时跳过，不用乱码覆盖 AgentBoard 副本。Command 仍按文件内容比较。默认只新增和覆盖；删除仅 AgentBoard 有的条目需要单独勾选。所有覆盖和删除都会先备份到 `migrations/`，项目内原文件保留。
 
-> 侧边栏入口暂时隐藏，直接访问 `http://127.0.0.1:8787/#/sync` 即可。若预览把明文副本全部判为「修改」，通常是 DLP 对未签名 exe 返回了加密文件流，见[已知限制](#已知限制)。
+> 侧边栏入口暂时隐藏，直接访问 `http://127.0.0.1:8787/#/sync` 即可。描述乱码通常来自 Windows 文件流异常或 DLP 加密流，见[已知限制](#已知限制)。
 
 ### OpenCode 写入契约
 

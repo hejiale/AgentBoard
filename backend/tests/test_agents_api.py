@@ -413,6 +413,67 @@ def test_generate_agent_markdown_uses_description_and_skills(tmp_path: Path, mon
     assert "描述" in missing.json()["detail"]
 
 
+def test_generate_agent_markdown_uses_configured_model(tmp_path: Path, monkeypatch):
+    app, settings, _ = _app(tmp_path)
+    settings.update({"generationModel": "alibaba-token-plan-cn/qwen3.8-max"})
+    client = TestClient(app, headers={"x-agentboard-token": settings.token})
+    captured: dict[str, list[str]] = {}
+    output = json.dumps({"type": "text", "part": {"text": "生成的正文"}})
+
+    def fake_run(args, **kwargs):
+        captured["args"] = args
+        return subprocess.CompletedProcess(args=[], returncode=0, stdout=output, stderr="")
+
+    monkeypatch.setattr("agentboard.services.opencode.run_cli", fake_run)
+    response = client.post(
+        "/api/agents/generate",
+        json={"id": "demo", "description": "负责生成", "scope": "global", "body": ""},
+    )
+
+    assert response.status_code == 200, response.text
+    args = captured["args"]
+    assert args[:5] == ["run", "--format", "json", "--agent", "plan"]
+    assert args[5:7] == ["--model", "alibaba-token-plan-cn/qwen3.8-max"]
+    assert response.json()["log"]["command"] == (
+        "opencode run --format json --agent plan "
+        "--model alibaba-token-plan-cn/qwen3.8-max"
+    )
+
+
+def test_generate_agent_markdown_explains_context_limit(tmp_path: Path, monkeypatch):
+    app, settings, _ = _app(tmp_path)
+    client = TestClient(app, headers={"x-agentboard-token": settings.token})
+    error_event = json.dumps(
+        {
+            "type": "error",
+            "error": {
+                "type": "provider.invalid-request",
+                "message": (
+                    "Upstream request failed: [400] Requested token count exceeds "
+                    "the model's maximum context length of 262144 tokens."
+                ),
+            },
+        }
+    )
+
+    def fake_run(args, **kwargs):
+        return subprocess.CompletedProcess(
+            args=[], returncode=1, stdout=error_event, stderr=""
+        )
+
+    monkeypatch.setattr("agentboard.services.opencode.run_cli", fake_run)
+    response = client.post(
+        "/api/agents/generate",
+        json={"id": "demo", "description": "负责生成", "scope": "global", "body": ""},
+    )
+
+    assert response.status_code == 400
+    detail = response.json()["detail"]
+    assert "上下文长度不足" in detail
+    assert "AI 生成模型" in detail
+    assert "maximum context length" in detail
+
+
 def test_edit_agent_can_move_project_to_global(tmp_path: Path, monkeypatch):
     app, settings, opencode = _app(tmp_path)
     monkeypatch.setattr(opencode, "reload", lambda *args, **kwargs: {"ok": True, "output": "stub"})

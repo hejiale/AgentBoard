@@ -76,6 +76,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     backups = BackupStore(settings)
     opencode = OpenCodeService(settings, backups)
     generation_jobs = GenerationJobStore(opencode)
+    opencode.generation_jobs = generation_jobs
     browser_manager = BrowserManager(settings)
     test_case_store = TestCaseStore(settings)
     knowledge_store = KnowledgeStore(settings)

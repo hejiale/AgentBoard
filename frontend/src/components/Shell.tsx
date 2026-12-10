@@ -212,7 +212,7 @@ export default function Shell({ session, onSessionRefresh }: Props) {
 
   return (
     <div className="ab-shell-bg flex h-screen overflow-hidden">
-      <aside className="flex w-[236px] shrink-0 flex-col overflow-hidden bg-ink text-white">
+      <aside className="flex w-[236px] shrink-0 flex-col overflow-hidden bg-shell text-white">
         <div className="flex items-center gap-3 px-5 pb-5 pt-6">
           <img src="/mark.svg" alt="AgentBoard" className="h-9 w-9 rounded-[10px]" />
           <div>
@@ -290,7 +290,7 @@ export default function Shell({ session, onSessionRefresh }: Props) {
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-[58px] shrink-0 items-center justify-between border-b border-line bg-[#fbf9f2]/85 px-7 backdrop-blur">
+        <header className="flex h-[58px] shrink-0 items-center justify-between border-b border-line bg-panel/85 px-7 backdrop-blur">
           <div className="flex items-center gap-3">
             <span className="mono-label text-[10px] text-muted">{ROUTES[route].sub}</span>
           </div>

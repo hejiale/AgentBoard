@@ -205,6 +205,68 @@ def _generation_log(
     }
 
 
+_CONTEXT_LIMIT_HINTS = (
+    "maximum context length",
+    "context length",
+    "token count exceeds",
+    "too many tokens",
+    "context_length_exceeded",
+)
+
+
+def _extract_generation_error(output: str) -> str | None:
+    """Pull the provider message out of opencode's JSON error event."""
+
+    for line in output.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        error = event.get("error")
+        if event.get("type") != "error" and not error:
+            continue
+        message = ""
+        if isinstance(error, dict):
+            message = str(error.get("message") or "").strip()
+            if not message:
+                data = error.get("data")
+                if isinstance(data, dict):
+                    message = str(data.get("message") or "").strip()
+        elif isinstance(error, str):
+            message = error.strip()
+        if message:
+            return message
+    return None
+
+
+def _generation_failure_message(
+    prefix: str, proc: subprocess.CompletedProcess[str]
+) -> str:
+    """Turn raw CLI/provider output into a short actionable message."""
+
+    raw = "\n".join(
+        part.strip() for part in (proc.stdout or "", proc.stderr or "") if part.strip()
+    )
+    detail = _extract_generation_error(raw)
+    if not detail:
+        return f"{prefix}：{raw[:500] or 'opencode run 返回非 0'}"
+    if len(detail) > 360:
+        detail = detail[:360] + "…"
+    lowered = detail.lower()
+    if any(hint in lowered for hint in _CONTEXT_LIMIT_HINTS):
+        return (
+            f"{prefix}：模型上下文长度不足（输入 + 输出超过上限）。"
+            "请在「工作台设置 → AI 生成模型」换用上下文更大的模型，"
+            f"或缩短生成内容后重试。原始错误：{detail}"
+        )
+    return f"{prefix}：{detail}"
+
+
 def _version_of(command: str) -> str | None:
     exe = shutil.which(command)
     if not exe:
@@ -240,6 +302,11 @@ class OpenCodeService:
         self._version: str | None = None
         self._project_state_ready = False
         self._project_state_signature: tuple[tuple[str, str], ...] | None = None
+        self.generation_jobs: Any = None
+        self._sync_write_lock = threading.Lock()
+        self._sync_generate_lock = threading.Lock()
+        self._sync_refresh_lock = threading.Lock()
+        self._sync_refresh_timers: dict[str, threading.Timer] = {}
 
     # ----------------------------------------------------------------- paths
     def paths(self, refresh: bool = False) -> dict[str, str]:
@@ -568,15 +635,20 @@ class OpenCodeService:
         *,
         overwrite: bool = True,
         prune: bool = False,
+        regenerate_new: bool = True,
         backup_root: Path,
     ) -> dict[str, Any]:
-        result = apply_project_sync(
-            Path(project["path"]),
-            self._store_root(project["id"]),
-            backup_root,
-            overwrite=overwrite,
-            prune=prune,
-        )
+        # Serialise imports with background body writes so a slow sync cannot
+        # replace a directory while an AI job is refreshing the same project.
+        with self._sync_write_lock:
+            result = apply_project_sync(
+                Path(project["path"]),
+                self._store_root(project["id"]),
+                backup_root,
+                overwrite=overwrite,
+                prune=prune,
+                regenerate_new=regenerate_new,
+            )
         by_kind = {"agents": 0, "skills": 0, "commands": 0}
         for change in result["changes"]:
             if change["status"] in {"new", "modified"}:
@@ -584,11 +656,234 @@ class OpenCodeService:
         repaired, corrupted = self._normalize_synced_skills(
             (result.get("preview") or {}).get("changes") or result["changes"]
         )
+        pending = self._start_sync_generations(
+            result.get("pendingGenerations") or [], project["id"]
+        )
         return {
             **result,
             **by_kind,
             "repairedSkills": repaired,
             "corruptedSkills": corrupted,
+            "pendingGenerations": pending,
+            "skippedDescriptions": result.get("skippedDescriptions") or [],
+        }
+
+    def _start_sync_generations(
+        self, pending: list[dict[str, Any]], project_id: str
+    ) -> list[dict[str, Any]]:
+        """Queue AI body regeneration for descriptions imported from a project."""
+
+        started: list[dict[str, Any]] = []
+        for item in pending:
+            entry = {
+                **item,
+                "projectId": project_id,
+                "scope": "project",
+            }
+            job_kind = "agent_sync" if item.get("kind") == "agents" else "skill_sync"
+            if self.generation_jobs is None:
+                entry["jobId"] = None
+                entry["error"] = "生成任务服务未就绪，正文需要稍后手动重新生成"
+            else:
+                job = self.generation_jobs.start(job_kind, entry)
+                entry["jobId"] = job["id"]
+            started.append(
+                {
+                    "kind": entry.get("kind"),
+                    "name": entry.get("name"),
+                    "target": entry.get("target"),
+                    "projectId": project_id,
+                    "jobId": entry.get("jobId"),
+                    **({"error": entry["error"]} if entry.get("error") else {}),
+                }
+            )
+        return started
+
+    def _refresh_after_sync_write(self, project_id: str) -> dict[str, Any] | None:
+        """Re-apply the project overlay after a background body write."""
+
+        result: dict[str, Any] | None = None
+        with self._sync_write_lock:
+            if self.settings.active_project_id == project_id:
+                self._apply_overlay(project_id, adopt_old=False)
+                result = self.reload(project_id)
+        self._rebuild_routes_best_effort()
+        return result
+
+    def _schedule_sync_refresh(self, project_id: str) -> None:
+        """Debounce overlay refresh when a batch of bodies finishes together."""
+
+        with self._sync_refresh_lock:
+            existing = self._sync_refresh_timers.pop(project_id, None)
+            if existing is not None:
+                existing.cancel()
+            timer = threading.Timer(
+                2.0, self._run_scheduled_sync_refresh, args=(project_id,)
+            )
+            timer.daemon = True
+            self._sync_refresh_timers[project_id] = timer
+            timer.start()
+
+    def _run_scheduled_sync_refresh(self, project_id: str) -> None:
+        with self._sync_refresh_lock:
+            self._sync_refresh_timers.pop(project_id, None)
+        try:
+            self._refresh_after_sync_write(project_id)
+        except Exception as exc:  # noqa: BLE001 - background refresh is best effort
+            log.warning("scheduled sync refresh failed: %s", exc)
+
+    def generate_synced_agent(
+        self,
+        payload: dict[str, Any],
+        *,
+        on_start: Callable[[str, Path, str], None] | None = None,
+        on_line: Callable[[str, str], None] | None = None,
+    ) -> dict[str, Any]:
+        # A batch import can queue many items; run one AI process at a time so
+        # they do not all compete for the local OpenCode model at once.
+        with self._sync_generate_lock:
+            return self._generate_synced_agent(
+                payload, on_start=on_start, on_line=on_line
+            )
+
+    def _generate_synced_agent(
+        self,
+        payload: dict[str, Any],
+        *,
+        on_start: Callable[[str, Path, str], None] | None = None,
+        on_line: Callable[[str, str], None] | None = None,
+    ) -> dict[str, Any]:
+        project_id = str(payload["projectId"])
+        refs = payload.get("skills") or []
+        resolved, _ = self.resolve_agent_skills(
+            "project", project_id, refs, strict=False
+        )
+        generate_refs = [
+            {
+                "scope": item["scope"],
+                "projectId": item.get("projectId"),
+                "dir": item["dir"],
+            }
+            for item in resolved
+        ]
+        result = self.generate_agent_markdown(
+            {
+                "id": Path(str(payload["target"])).stem,
+                "description": payload.get("description") or "",
+                "scope": "project",
+                "projectId": project_id,
+                "mode": str((payload.get("meta") or {}).get("mode") or "primary"),
+                "body": payload.get("body") or "",
+                "skills": generate_refs,
+            },
+            on_start=on_start,
+            on_line=on_line,
+        )
+        target = Path(str(payload["target"]))
+        meta = dict(payload.get("meta") or {})
+        description = str(payload.get("description") or "").strip()
+        description_zh = str(payload.get("descriptionZh") or "").strip()
+        if description:
+            meta["description"] = description
+        if description_zh:
+            meta["description_zh"] = description_zh
+        body = append_skills_block(str(result.get("markdown") or ""), resolved)
+        agent_id = str(payload.get("name") or target.name).removesuffix(".md")
+        snapshot = self.backups.snapshot(
+            [target],
+            "sync-generate-agent",
+            f"{project_id}:{agent_id}",
+        )
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_name(target.name + ".agentboard.tmp")
+            tmp.write_text(
+                dump_agent_markdown(meta, body), encoding="utf-8", newline="\n"
+            )
+            os.replace(tmp, target)
+        except Exception:
+            self.backups.rollback(snapshot["id"])
+            raise
+        self._schedule_sync_refresh(project_id)
+        reload_result = None
+        return {
+            **result,
+            "save": {
+                "path": str(target),
+                "backupId": snapshot["id"],
+                "reload": reload_result,
+            },
+        }
+
+    def generate_synced_skill(
+        self,
+        payload: dict[str, Any],
+        *,
+        on_start: Callable[[str, Path, str], None] | None = None,
+        on_line: Callable[[str, str], None] | None = None,
+    ) -> dict[str, Any]:
+        with self._sync_generate_lock:
+            return self._generate_synced_skill(
+                payload, on_start=on_start, on_line=on_line
+            )
+
+    def _generate_synced_skill(
+        self,
+        payload: dict[str, Any],
+        *,
+        on_start: Callable[[str, Path, str], None] | None = None,
+        on_line: Callable[[str, str], None] | None = None,
+    ) -> dict[str, Any]:
+        project_id = str(payload["projectId"])
+        meta = dict(payload.get("meta") or {})
+        description = str(payload.get("description") or "").strip()
+        description_zh = str(payload.get("descriptionZh") or "").strip()
+        result = self.generate_skill_markdown(
+            {
+                "name": str(meta.get("name") or payload.get("name") or ""),
+                "description": description,
+                "descriptionZh": description_zh,
+                "body": payload.get("body") or "",
+            },
+            on_start=on_start,
+            on_line=on_line,
+        )
+        target = Path(str(payload["target"]))
+        if description:
+            meta["description"] = description
+        elif description_zh:
+            meta["description"] = description_zh
+        if description_zh:
+            meta["description_zh"] = description_zh
+        current_meta: dict[str, Any] = {}
+        if target.is_file():
+            try:
+                current_meta, _ = read_skill_markdown(target)
+            except OSError:
+                current_meta = {}
+        merged_meta = {**current_meta, **meta}
+        snapshot = self.backups.snapshot(
+            [target],
+            "sync-generate-skill",
+            f"{project_id}:{payload.get('name') or target.parent.name}",
+        )
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            write_skill_markdown(
+                target, merged_meta, str(result.get("markdown") or "")
+            )
+        except Exception:
+            self.backups.rollback(snapshot["id"])
+            raise
+        self._schedule_sync_refresh(project_id)
+        reload_result = None
+        return {
+            **result,
+            "save": {
+                "path": str(target),
+                "backupId": snapshot["id"],
+                "reload": reload_result,
+            },
         }
 
     def _normalize_synced_skills(
@@ -714,6 +1009,8 @@ class OpenCodeService:
             "preview": result["preview"],
             "repairedSkills": result.get("repairedSkills") or [],
             "corruptedSkills": result.get("corruptedSkills") or [],
+            "pendingGenerations": result.get("pendingGenerations") or [],
+            "skippedDescriptions": result.get("skippedDescriptions") or [],
             "reload": reload_result,
         }
 
@@ -738,6 +1035,7 @@ class OpenCodeService:
                     project,
                     overwrite=True,
                     prune=False,
+                    regenerate_new=False,
                     backup_root=self._new_migration_root(self.settings) / project["id"],
                 )
             except Exception as exc:  # noqa: BLE001
@@ -822,6 +1120,14 @@ class OpenCodeService:
                     counts=result["counts"],
                     repairedSkills=result.get("repairedSkills") or [],
                     corruptedSkills=result.get("corruptedSkills") or [],
+                    pendingGenerations=[
+                        {"projectId": project["id"], **item}
+                        for item in result.get("pendingGenerations") or []
+                    ],
+                    skippedDescriptions=[
+                        {"projectId": project["id"], **item}
+                        for item in result.get("skippedDescriptions") or []
+                    ],
                 )
                 restore_files = result.get("restoreFiles") or []
                 if restore_files:
@@ -870,6 +1176,16 @@ class OpenCodeService:
                 {"projectId": item["id"], **entry}
                 for item in results
                 for entry in item.get("corruptedSkills") or []
+            ],
+            "pendingGenerations": [
+                {**entry, "projectId": item["id"]}
+                for item in results
+                for entry in item.get("pendingGenerations") or []
+            ],
+            "skippedDescriptions": [
+                {**entry, "projectId": item["id"]}
+                for item in results
+                for entry in item.get("skippedDescriptions") or []
             ],
             "activeProjectId": active,
             "reload": reload_result,
@@ -2183,6 +2499,21 @@ class OpenCodeService:
                 markdown = body.strip()
         return strip_control_chars(markdown)
 
+    def _generation_args(self) -> list[str]:
+        """Shared ``opencode run`` args for every AI generation job."""
+
+        args = ["run", "--format", "json", "--agent", "plan"]
+        model = self.settings.generation_model
+        if model:
+            # Keep generation independent from the interactive default model:
+            # an invalid default (or one with an oversized output budget) must
+            # not break AgentBoard's AI helpers.
+            args.extend(["--model", model])
+        return args
+
+    def _generation_command(self, args: list[str]) -> str:
+        return " ".join(["opencode", *args])
+
     def generate_agent_markdown(
         self,
         payload: dict[str, Any],
@@ -2260,14 +2591,15 @@ Agent 描述：{description}
 当前正文：{current_body or '无'}
 """
         prompt = _prepare_cli_prompt(prompt)
-        command = "opencode run --format json --agent plan"
+        args = self._generation_args()
+        command = self._generation_command(args)
         if on_start is not None:
             on_start(command, self.settings.home, prompt)
         started = time.monotonic()
         try:
             kwargs = {"on_line": on_line} if on_line is not None else {}
             proc = run_cli(
-                ["run", "--format", "json", "--agent", "plan", prompt],
+                [*args, prompt],
                 cwd=self.settings.home,
                 timeout=300,
                 **kwargs,
@@ -2278,14 +2610,11 @@ Agent 描述：{description}
         log = _generation_log(command, self.settings.home, prompt, proc, duration_ms)
 
         if proc.returncode != 0:
-            detail = ((proc.stdout or "") + (proc.stderr or "")).strip()
-            raise GenerationError(
-                f"AI 生成失败：{detail[:500] or 'opencode run 返回非 0'}", log
-            )
+            raise GenerationError(_generation_failure_message("AI 生成失败", proc), log)
         markdown = self._parse_text_output(proc.stdout or "")
         if not markdown:
             raise GenerationError(
-                "AI 没有返回可用正文，请检查 OpenCode 默认模型是否可用后重试", log
+                "AI 没有返回可用正文，请检查「工作台设置 → AI 生成模型」是否可用后重试", log
             )
         return {
             "ok": True,
@@ -2331,14 +2660,15 @@ Skill 名称：{name or '未填写'}
 当前正文：{current_body or '无'}
 """
         prompt = _prepare_cli_prompt(prompt)
-        command = "opencode run --format json --agent plan"
+        args = self._generation_args()
+        command = self._generation_command(args)
         if on_start is not None:
             on_start(command, self.settings.home, prompt)
         started = time.monotonic()
         try:
             kwargs = {"on_line": on_line} if on_line is not None else {}
             proc = run_cli(
-                ["run", "--format", "json", "--agent", "plan", prompt],
+                [*args, prompt],
                 cwd=self.settings.home,
                 timeout=300,
                 **kwargs,
@@ -2349,14 +2679,11 @@ Skill 名称：{name or '未填写'}
         log = _generation_log(command, self.settings.home, prompt, proc, duration_ms)
 
         if proc.returncode != 0:
-            detail = ((proc.stdout or "") + (proc.stderr or "")).strip()
-            raise GenerationError(
-                f"AI 生成失败：{detail[:500] or 'opencode run 返回非 0'}", log
-            )
+            raise GenerationError(_generation_failure_message("AI 生成失败", proc), log)
         markdown = self._parse_text_output(proc.stdout or "")
         if not markdown:
             raise GenerationError(
-                "AI 没有返回可用正文，请检查 OpenCode 默认模型是否可用后重试", log
+                "AI 没有返回可用正文，请检查「工作台设置 → AI 生成模型」是否可用后重试", log
             )
         return {"ok": True, "markdown": markdown, "warnings": warnings, "log": log}
 
@@ -2418,14 +2745,15 @@ Skill 名称：{name or '未填写'}
 {current_steps or '无'}
 """
         prompt = _prepare_cli_prompt(prompt)
-        command = "opencode run --format json --agent plan"
+        args = self._generation_args()
+        command = self._generation_command(args)
         if on_start is not None:
             on_start(command, self.settings.home, prompt)
         started = time.monotonic()
         try:
             kwargs = {"on_line": on_line} if on_line is not None else {}
             proc = run_cli(
-                ["run", "--format", "json", "--agent", "plan", prompt],
+                [*args, prompt],
                 cwd=self.settings.home,
                 timeout=180,
                 **kwargs,
@@ -2438,15 +2766,12 @@ Skill 名称：{name or '未填写'}
         log = _generation_log(command, self.settings.home, prompt, proc, duration_ms)
 
         if proc.returncode != 0:
-            detail = ((proc.stdout or "") + (proc.stderr or "")).strip()
-            raise GenerationError(
-                f"AI 细化失败：{detail[:500] or 'opencode run 返回非 0'}", log
-            )
+            raise GenerationError(_generation_failure_message("AI 细化失败", proc), log)
         raw = self._parse_text_output(proc.stdout or "")
         steps, warnings = normalize_steps(raw, strict=True)
         if not steps:
             raise GenerationError(
-                "AI 没有返回可执行步骤，请检查 OpenCode 默认模型是否可用后重试", log
+                "AI 没有返回可执行步骤，请检查「工作台设置 → AI 生成模型」是否可用后重试", log
             )
         return {
             "ok": True,

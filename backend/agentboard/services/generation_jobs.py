@@ -82,6 +82,23 @@ class GenerationJob:
             else:
                 self.exit_code = None
 
+    def light_snapshot(self) -> dict[str, Any]:
+        """Small payload for progress polling; keeps prompts/stdout out of it."""
+
+        with self.lock:
+            duration = self.duration_ms
+            if self.status == "running":
+                duration = int((time.monotonic() - self.started_monotonic) * 1000)
+            return {
+                "id": self.id,
+                "kind": self.kind,
+                "status": self.status,
+                "error": self.error,
+                "durationMs": duration,
+                "startedAt": _iso(self.started_at),
+                "finishedAt": _iso(self.finished_at),
+            }
+
     def snapshot(self) -> dict[str, Any]:
         with self.lock:
             duration = self.duration_ms
@@ -126,6 +143,10 @@ class GenerationJobStore:
             runner = self._opencode.generate_skill_markdown
         elif kind == "test_case":
             runner = self._opencode.generate_test_case_steps
+        elif kind == "agent_sync":
+            runner = self._opencode.generate_synced_agent
+        elif kind == "skill_sync":
+            runner = self._opencode.generate_synced_skill
         else:
             raise ValueError(f"未知的生成类型：{kind}")
 
@@ -147,6 +168,11 @@ class GenerationJobStore:
         with self._lock:
             job = self._jobs.get(job_id)
         return job.snapshot() if job else None
+
+    def get_many_light(self, job_ids: list[str]) -> list[dict[str, Any]]:
+        with self._lock:
+            jobs = [self._jobs.get(job_id) for job_id in job_ids]
+        return [job.light_snapshot() for job in jobs if job is not None]
 
     def _run(
         self,

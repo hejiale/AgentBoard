@@ -15,6 +15,8 @@ const OP_LABEL: Record<string, { label: string; color?: string }> = {
   'save-skill': { label: '保存 Skill', color: 'green' },
   'delete-skill': { label: '删除 Skill', color: 'red' },
   'sync-import': { label: '同步导入', color: 'blue' },
+  'sync-generate-agent': { label: '同步生成 Agent 正文', color: 'green' },
+  'sync-generate-skill': { label: '同步生成 Skill 正文', color: 'green' },
 };
 
 interface OverlayBackup {

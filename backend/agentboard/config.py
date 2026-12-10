@@ -158,6 +158,7 @@ class Settings:
             "projects": [],
             "activeProjectId": "",
             "opencodeConfigDir": "",
+            "generationModel": "",
             "browser": {
                 "port": 9333,
                 "viewport": {"width": 1280, "height": 800},
@@ -386,6 +387,13 @@ class Settings:
     def opencode_config_override(self) -> Path | None:
         raw = (self._data.get("opencodeConfigDir") or "").strip()
         return Path(raw).expanduser() if raw else None
+
+    @property
+    def generation_model(self) -> str:
+        """Model used by AI generation jobs; empty means OpenCode default."""
+
+        with self._lock:
+            return str(self._data.get("generationModel") or "").strip()
 
     @property
     def browser(self) -> dict[str, Any]:

@@ -149,7 +149,7 @@ function EventList({
   empty: string;
 }) {
   return (
-    <div className="overflow-hidden rounded-lg border border-line bg-white/60">
+    <div className="overflow-hidden rounded-lg border border-line bg-wash">
       <div className="border-b border-line px-3 py-2 text-[11.5px] font-medium">{title}</div>
       <div className="max-h-[260px] overflow-auto">
         {events.length === 0 ? (
@@ -1132,7 +1132,7 @@ export default function TestCases({
             />
           </Form.Item>
 
-          <div className="rounded-lg border border-line bg-white/60 px-3 py-2.5 text-[11px] leading-6 text-muted">
+          <div className="rounded-lg border border-line bg-wash px-3 py-2.5 text-[11px] leading-6 text-muted">
             支持的动作：<span className="ab-code">wait</span>、
             <span className="ab-code">click text= / css=</span>、
             <span className="ab-code">fill css= 值</span>、
@@ -1191,7 +1191,7 @@ export default function TestCases({
             </div>
 
             {run.status !== 'running' && (
-              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-[#f8f5ec] px-3 py-2.5">
+              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-wash px-3 py-2.5">
                 <span className="mono-label mr-1 text-[8px] text-muted">Next</span>
                 <Button
                   size="small"
@@ -1247,7 +1247,7 @@ export default function TestCases({
             )}
 
             {run.status === 'running' && (
-              <div className="flex items-center gap-2 rounded-lg border border-line bg-white/60 px-3 py-2.5 text-[12px] text-muted">
+              <div className="flex items-center gap-2 rounded-lg border border-line bg-wash px-3 py-2.5 text-[12px] text-muted">
                 <Spin size="small" />
                 正在执行测试步骤，完成后会自动刷新…
               </div>
@@ -1260,7 +1260,7 @@ export default function TestCases({
             <div>
               <div className="mb-2 text-[12px] font-medium">步骤</div>
               {run.steps.length === 0 ? (
-                <div className="rounded-lg border border-line bg-white/60 px-3 py-6 text-center text-[11px] text-muted">
+                <div className="rounded-lg border border-line bg-wash px-3 py-6 text-center text-[11px] text-muted">
                   {run.status === 'running'
                     ? '正在执行第一步…'
                     : '没有执行步骤，页面已打开并完成登录/截图。'}
@@ -1270,7 +1270,7 @@ export default function TestCases({
                   {run.steps.map((step) => (
                     <div
                       key={step.index}
-                      className="flex items-start gap-3 rounded-lg border border-line bg-white/60 px-3 py-2"
+                      className="flex items-start gap-3 rounded-lg border border-line bg-wash px-3 py-2"
                     >
                       <span className="ab-code w-5 shrink-0 pt-0.5 text-[10px] text-muted">
                         {step.index}
@@ -1312,7 +1312,7 @@ export default function TestCases({
             <div>
               <div className="mb-2 text-[12px] font-medium">截图</div>
               {run.artifacts.filter((item) => item.kind === 'screenshot').length === 0 ? (
-                <div className="rounded-lg border border-line bg-white/60 px-3 py-6 text-center text-[11px] text-muted">
+                <div className="rounded-lg border border-line bg-wash px-3 py-6 text-center text-[11px] text-muted">
                   没有生成截图
                 </div>
               ) : (
@@ -1322,7 +1322,7 @@ export default function TestCases({
                     .map((item) => (
                       <div
                         key={item.file}
-                        className="overflow-hidden rounded-lg border border-line bg-[#eae5d8]"
+                        className="overflow-hidden rounded-lg border border-line bg-black/25"
                       >
                         <img
                           src={item.url}
@@ -1374,7 +1374,7 @@ export default function TestCases({
                 接口 · {impact.endpoints?.length ?? 0}
               </div>
               {(impact.endpoints?.length ?? 0) === 0 ? (
-                <div className="rounded-lg border border-line bg-white/60 px-3 py-3 text-[11px] text-muted">
+                <div className="rounded-lg border border-line bg-wash px-3 py-3 text-[11px] text-muted">
                   没有匹配到接口索引；可以先到知识库 → 接口索引重新扫描。
                 </div>
               ) : (
@@ -1382,7 +1382,7 @@ export default function TestCases({
                   {impact.endpoints?.map((endpoint, index) => (
                     <div
                       key={`${endpoint.method}:${endpoint.path}:${index}`}
-                      className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-white/60 px-3 py-2"
+                      className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-wash px-3 py-2"
                     >
                       <Tag variant="filled" color="blue" className="!m-0 !text-[10px]">
                         {endpoint.method || 'ANY'}
@@ -1403,7 +1403,7 @@ export default function TestCases({
                 调用页面 · {impact.pages?.length ?? 0}
               </div>
               {(impact.pages?.length ?? 0) === 0 ? (
-                <div className="rounded-lg border border-line bg-white/60 px-3 py-3 text-[11px] text-muted">
+                <div className="rounded-lg border border-line bg-wash px-3 py-3 text-[11px] text-muted">
                   没有匹配到页面或路由。
                 </div>
               ) : (
@@ -1411,7 +1411,7 @@ export default function TestCases({
                   {impact.pages?.map((page, index) => (
                     <div
                       key={`${page.pageFile}:${page.routePath}:${index}`}
-                      className="rounded-lg border border-line bg-white/60 px-3 py-2"
+                      className="rounded-lg border border-line bg-wash px-3 py-2"
                     >
                       <div className="ab-code break-all text-[11px]">
                         {page.pageFile || '—'}
@@ -1429,7 +1429,7 @@ export default function TestCases({
                 相似失败 · {impact.similar?.length ?? 0}
               </div>
               {(impact.similar?.length ?? 0) === 0 ? (
-                <div className="rounded-lg border border-line bg-white/60 px-3 py-3 text-[11px] text-muted">
+                <div className="rounded-lg border border-line bg-wash px-3 py-3 text-[11px] text-muted">
                   知识库中没有相似失败。
                 </div>
               ) : (
@@ -1437,7 +1437,7 @@ export default function TestCases({
                   {impact.similar?.map((item, index) => (
                     <div
                       key={`${item.runId}:${index}`}
-                      className="ab-code rounded-lg border border-line bg-white/60 px-3 py-2 text-[11px]"
+                      className="ab-code rounded-lg border border-line bg-wash px-3 py-2 text-[11px]"
                     >
                       {item.runId || '—'}
                       {typeof item.score === 'number' ? ` · ${item.score}` : ''}
@@ -1520,7 +1520,7 @@ export default function TestCases({
                     checkResult.durationMs,
                   )} · exit ${checkResult.exitCode ?? '—'}`}
                 />
-                <pre className="max-h-[360px] overflow-auto rounded-lg border border-line bg-[#f8f5ec] p-3 text-[11px] leading-5">
+                <pre className="max-h-[360px] overflow-auto rounded-lg border border-line bg-wash p-3 text-[11px] leading-5">
                   {[checkResult.stdout, checkResult.stderr].filter(Boolean).join('\n') || '没有输出'}
                 </pre>
               </>
@@ -1567,7 +1567,7 @@ export default function TestCases({
             }
           />
         )}
-        <pre className="max-h-[420px] overflow-auto rounded-lg border border-line bg-[#f8f5ec] p-3 text-[12px] leading-6">
+        <pre className="max-h-[420px] overflow-auto rounded-lg border border-line bg-wash p-3 text-[12px] leading-6">
           {refinePreview.steps}
         </pre>
       </Modal>

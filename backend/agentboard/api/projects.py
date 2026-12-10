@@ -10,9 +10,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 
-from agentboard.api.deps import get_opencode, get_settings
+from agentboard.api.deps import get_generation_jobs, get_opencode, get_settings
 from agentboard.config import Settings
 from agentboard.schemas import (
     ActiveProjectPayload,
@@ -20,6 +20,7 @@ from agentboard.schemas import (
     ProjectSyncPayload,
     ProjectUpdatePayload,
 )
+from agentboard.services.generation_jobs import GenerationJobStore
 from agentboard.services.opencode import OpenCodeService
 
 router = APIRouter(prefix="/projects", tags=["projects"])
@@ -131,6 +132,28 @@ def preview_project_sync(
     state = _state(settings)
     state.update(result)
     return state
+
+
+@router.get("/sync/jobs")
+def list_sync_jobs(
+    ids: str = Query(default="", description="逗号分隔的生成任务 ID"),
+    jobs: GenerationJobStore = Depends(get_generation_jobs),
+) -> dict[str, Any]:
+    job_ids = [item.strip() for item in ids.split(",") if item.strip()]
+    if not job_ids:
+        return {"jobs": []}
+    return {"jobs": jobs.get_many_light(job_ids)}
+
+
+@router.get("/sync/jobs/{job_id}")
+def get_sync_job(
+    job_id: str,
+    jobs: GenerationJobStore = Depends(get_generation_jobs),
+) -> dict[str, Any]:
+    job = jobs.get(job_id)
+    if job is None:
+        raise ValueError("生成任务不存在或已过期")
+    return job
 
 
 @router.post("/sync")

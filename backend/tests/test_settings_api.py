@@ -57,3 +57,26 @@ def test_logs_tail_and_unknown_reveal_kind(tmp_path: Path, monkeypatch):
 
     response = client.post("/api/reveal/not-a-kind")
     assert response.status_code == 400
+
+
+def test_generation_model_setting_round_trip(tmp_path: Path, monkeypatch):
+    client, settings = _client(tmp_path, monkeypatch)
+
+    ok = client.put(
+        "/api/settings",
+        json={"generationModel": "alibaba-token-plan-cn/qwen3.8-max"},
+    )
+    assert ok.status_code == 200, ok.text
+    assert (
+        ok.json()["settings"]["generationModel"]
+        == "alibaba-token-plan-cn/qwen3.8-max"
+    )
+    assert settings.generation_model == "alibaba-token-plan-cn/qwen3.8-max"
+
+    cleared = client.put("/api/settings", json={"generationModel": ""})
+    assert cleared.status_code == 200, cleared.text
+    assert settings.generation_model == ""
+
+    invalid = client.put("/api/settings", json={"generationModel": "not-a-model"})
+    assert invalid.status_code == 422
+    assert "provider/model" in invalid.text

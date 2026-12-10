@@ -197,7 +197,7 @@ export default function SkillEditDrawer({
           layout="vertical"
           disabled={loading || saving || generating || repairing}
         >
-          <div className="rounded-lg border border-line bg-white/60 px-3 py-2.5 text-[11px] leading-6 text-muted">
+          <div className="rounded-lg border border-line bg-wash px-3 py-2.5 text-[11px] leading-6 text-muted">
             <div>
               目录：<span className="ab-code">{skill?.dir ?? '—'}</span>
               {skill?.projectName ? ` · ${skill.projectName}` : ''}

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { App as AntApp, Alert, Button, Drawer, Form, Input, InputNumber, Space, Tag } from 'antd';
+import { App as AntApp, Alert, AutoComplete, Button, Drawer, Form, Input, InputNumber, Space, Tag } from 'antd';
 import {
   FileTextOutlined,
   FolderOpenOutlined,
@@ -20,6 +20,7 @@ export default function SettingsDrawer({ open, onClose, onSaved }: Props) {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [data, setData] = useState<SettingsData | null>(null);
+  const [modelOptions, setModelOptions] = useState<string[]>([]);
 
   useEffect(() => {
     if (!open) return;
@@ -30,6 +31,7 @@ export default function SettingsDrawer({ open, onClose, onSaved }: Props) {
         form.setFieldsValue({
           dataDir: result.dataDir,
           opencodeConfigDir: result.settings.opencodeConfigDir,
+          generationModel: result.settings.generationModel ?? '',
           browserPort: result.settings.browser.port ?? 9333,
           viewportWidth: result.settings.browser.viewport?.width ?? 1280,
           viewportHeight: result.settings.browser.viewport?.height ?? 800,
@@ -37,6 +39,9 @@ export default function SettingsDrawer({ open, onClose, onSaved }: Props) {
       })
       .catch((err: Error) => message.error(err.message))
       .finally(() => setLoading(false));
+    api<{ models: string[] }>('/models')
+      .then((result) => setModelOptions(result.models ?? []))
+      .catch(() => setModelOptions([]));
   }, [open, form, message]);
 
   const save = async () => {
@@ -49,6 +54,7 @@ export default function SettingsDrawer({ open, onClose, onSaved }: Props) {
       }>('/settings', {
         dataDir: values.dataDir ?? '',
         opencodeConfigDir: values.opencodeConfigDir ?? '',
+        generationModel: values.generationModel ?? '',
         browserPort: values.browserPort,
         viewportWidth: values.viewportWidth,
         viewportHeight: values.viewportHeight,
@@ -174,13 +180,29 @@ export default function SettingsDrawer({ open, onClose, onSaved }: Props) {
         >
           <Input placeholder="自动发现" />
         </Form.Item>
+        <Form.Item
+          label="AI 生成模型"
+          name="generationModel"
+          extra="用于 Agent / Skill / 用例步骤的 AI 生成；留空使用 OpenCode 默认模型。默认模型无效或输出上限过大时，AI 生成会报上下文超限，这里指定一个可用模型即可。"
+        >
+          <AutoComplete
+            allowClear
+            options={modelOptions.map((value) => ({ value }))}
+            placeholder="例如 alibaba-token-plan-cn/qwen3.8-max"
+            filterOption={(input, option) =>
+              String(option?.value ?? '')
+                .toLowerCase()
+                .includes(input.toLowerCase())
+            }
+          />
+        </Form.Item>
 
         <div className="mb-4 mt-6 flex items-center gap-2">
           <span className="mono-label text-[9px] text-muted">Browser Lab</span>
           <span className="h-px flex-1 bg-line" />
         </div>
 
-        <div className="mb-4 rounded-lg border border-line bg-white/60 px-3 py-2.5">
+        <div className="mb-4 rounded-lg border border-line bg-wash px-3 py-2.5">
           <div className="flex items-center gap-2">
             <Tag variant="filled" color="blue" className="!m-0">
               Microsoft Edge

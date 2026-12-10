@@ -7,15 +7,18 @@ export default {
   theme: {
     extend: {
       colors: {
-        ink: '#14211c',
-        paper: '#f5f2e9',
-        panel: '#fffdf7',
-        line: '#e2dccd',
-        accent: '#2c7a63',
-        'accent-soft': '#e4efe9',
-        amber: '#b8792f',
-        danger: '#b04a3f',
-        muted: '#5f6f68',
+        ink: '#e6efe9',
+        paper: '#0d1210',
+        panel: '#141b17',
+        shell: '#080e0b',
+        line: '#263029',
+        accent: '#57bf9c',
+        'accent-soft': '#17322a',
+        amber: '#d99a4e',
+        danger: '#e07364',
+        muted: '#93a49c',
+        wash: 'rgba(255, 255, 255, 0.045)',
+        'wash-strong': 'rgba(255, 255, 255, 0.08)',
       },
       fontFamily: {
         sans: [
@@ -29,7 +32,7 @@ export default {
         mono: ['Cascadia Code', 'Cascadia Mono', 'Consolas', 'monospace'],
       },
       boxShadow: {
-        card: '0 1px 0 rgba(20, 33, 28, 0.04), 0 12px 32px -24px rgba(20, 33, 28, 0.35)',
+        card: 'inset 0 1px 0 rgba(255, 255, 255, 0.03), 0 18px 40px -32px rgba(0, 0, 0, 0.9)',
       },
     },
   },

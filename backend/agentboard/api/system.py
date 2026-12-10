@@ -165,6 +165,8 @@ def write_settings(
         if payload.opencodeConfigDir and not path.is_dir():
             raise ValueError(f"OpenCode 配置目录不存在: {path}")
         patch["opencodeConfigDir"] = str(path.resolve()) if payload.opencodeConfigDir else ""
+    if payload.generationModel is not None:
+        patch["generationModel"] = payload.generationModel
 
     browser_patch: dict[str, Any] = {}
     if payload.browserPort is not None:

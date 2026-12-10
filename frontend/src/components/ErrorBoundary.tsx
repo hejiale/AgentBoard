@@ -71,7 +71,7 @@ export default class ErrorBoundary extends Component<Props, State> {
         ].filter(Boolean)}
       >
         <Typography.Paragraph className="!mb-0">
-          <pre className="ab-code max-h-[320px] overflow-auto whitespace-pre-wrap break-all rounded-lg border border-line bg-white/60 p-3 text-[11px]">
+          <pre className="ab-code max-h-[320px] overflow-auto whitespace-pre-wrap break-all rounded-lg border border-line bg-wash p-3 text-[11px]">
             {info || error.stack || '没有更多堆栈信息'}
           </pre>
         </Typography.Paragraph>

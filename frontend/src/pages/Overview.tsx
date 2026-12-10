@@ -132,20 +132,20 @@ export default function Overview({ session, onNavigate, onCreateAgent }: Props) 
               </Tag>
             </div>
             <div className="mt-5 grid gap-2 text-[12px] text-muted sm:grid-cols-2">
-              <div className="rounded-lg border border-line bg-white/50 px-3 py-2">
+              <div className="rounded-lg border border-line bg-wash px-3 py-2">
                 <div className="mono-label text-[8px]">Config</div>
                 <div className="ab-code mt-1 truncate" title={session.configDir}>
                   {shortPath(session.configDir, 3)}
                 </div>
               </div>
-              <div className="rounded-lg border border-line bg-white/50 px-3 py-2">
+              <div className="rounded-lg border border-line bg-wash px-3 py-2">
                 <div className="mono-label text-[8px]">Data</div>
                 <div className="ab-code mt-1 truncate" title={session.dataDir}>
                   {shortPath(session.dataDir, 3)}
                 </div>
               </div>
             </div>
-            <div className="mt-2 rounded-lg border border-dashed border-line bg-white/40 px-3 py-2">
+            <div className="mt-2 rounded-lg border border-dashed border-line bg-wash px-3 py-2">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="mono-label text-[8px] text-muted">Project</span>
                 <span className="ab-code truncate text-[11px]" title={session.activeProjectPath || '未添加'}>
@@ -171,7 +171,7 @@ export default function Overview({ session, onNavigate, onCreateAgent }: Props) 
             </div>
           </div>
 
-          <div className="flex flex-col justify-between rounded-xl border border-line bg-[#f8f5ec] p-5">
+          <div className="flex flex-col justify-between rounded-xl border border-line bg-wash p-5">
             <div>
               <div className="mono-label text-[9px] text-muted">OpenCode</div>
               <div className="mt-1 text-[34px] font-semibold leading-none tracking-[-0.03em]">
@@ -256,7 +256,7 @@ export default function Overview({ session, onNavigate, onCreateAgent }: Props) 
               doctor?.checks.map((item) => (
                 <div
                   key={item.key}
-                  className="flex items-start gap-3 rounded-lg px-3 py-2.5 hover:bg-[#f8f5ec]"
+                  className="flex items-start gap-3 rounded-lg px-3 py-2.5 hover:bg-wash"
                 >
                   <span
                     className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${STATUS_DOT[item.status]}`}
@@ -317,7 +317,7 @@ export default function Overview({ session, onNavigate, onCreateAgent }: Props) 
                   key={step.n}
                   type="button"
                   onClick={step.action}
-                  className="flex w-full items-center gap-3 rounded-lg px-2 py-2.5 text-left transition-colors hover:bg-[#f8f5ec]"
+                  className="flex w-full items-center gap-3 rounded-lg px-2 py-2.5 text-left transition-colors hover:bg-wash"
                 >
                   <span className="ab-code text-[11px] text-accent">{step.n}</span>
                   <span className="min-w-0 flex-1">
@@ -353,7 +353,7 @@ export default function Overview({ session, onNavigate, onCreateAgent }: Props) 
                   key={`${agent.scope}:${agent.id}`}
                   type="button"
                   onClick={() => onNavigate('agents')}
-                  className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left hover:bg-[#f8f5ec]"
+                  className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left hover:bg-wash"
                 >
                   <span
                     className="h-2 w-2 shrink-0 rounded-full"

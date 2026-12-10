@@ -234,7 +234,7 @@ export default function Agents({ session, createSignal }: Props) {
           )}
           <Tooltip title={record.owned ? '由 AgentBoard 写入' : '手写文件'}>
             <span
-              className={`h-1.5 w-1.5 shrink-0 rounded-full ${record.owned ? 'bg-accent' : 'bg-[#c3bba8]'}`}
+              className={`h-1.5 w-1.5 shrink-0 rounded-full ${record.owned ? 'bg-accent' : 'bg-[#55645c]'}`}
             />
           </Tooltip>
         </div>
@@ -544,7 +544,7 @@ export default function Agents({ session, createSignal }: Props) {
                 return (
                   <div
                     key={item.agent}
-                    className="rounded-lg border border-line bg-white/60 px-3 py-2"
+                    className="rounded-lg border border-line bg-wash px-3 py-2"
                   >
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="ab-code text-[12px]">{item.agent}</span>

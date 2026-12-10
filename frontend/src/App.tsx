@@ -6,20 +6,22 @@ import Shell from './components/Shell';
 import ErrorBoundary from './components/ErrorBoundary';
 
 const appTheme = {
-  algorithm: theme.defaultAlgorithm,
+  algorithm: theme.darkAlgorithm,
   token: {
-    colorPrimary: '#2c7a63',
-    colorInfo: '#2c7a63',
-    colorSuccess: '#2c7a63',
-    colorWarning: '#b8792f',
-    colorError: '#b04a3f',
-    colorText: '#14211c',
-    colorTextSecondary: '#5f6f68',
-    colorBorder: '#ddd6c6',
-    colorBorderSecondary: '#e9e3d5',
-    colorBgContainer: '#fffdf7',
-    colorBgElevated: '#fffdf7',
-    colorFillAlter: '#f6f3ea',
+    colorPrimary: '#3f9d7f',
+    colorInfo: '#3f9d7f',
+    colorSuccess: '#57bf9c',
+    colorWarning: '#d99a4e',
+    colorError: '#e07364',
+    colorText: '#e6efe9',
+    colorTextSecondary: '#9aa9a2',
+    colorBorder: '#2b352e',
+    colorBorderSecondary: '#222b25',
+    colorBgBase: '#0d1210',
+    colorBgLayout: '#0d1210',
+    colorBgContainer: '#141b17',
+    colorBgElevated: '#18201b',
+    colorFillAlter: '#1a221d',
     borderRadius: 8,
     controlHeight: 34,
     fontFamily:
@@ -28,13 +30,14 @@ const appTheme = {
   components: {
     Button: { primaryShadow: 'none', defaultShadow: 'none', dangerShadow: 'none' },
     Table: {
-      headerBg: '#f6f3ea',
-      headerColor: '#5f6f68',
-      rowHoverBg: '#faf7ef',
+      headerBg: '#18201b',
+      headerColor: '#9aa9a2',
+      rowHoverBg: '#1b241e',
+      borderColor: '#263029',
     },
     Drawer: { paddingLG: 24 },
-    Segmented: { itemSelectedBg: '#ffffff' },
-    Tag: { defaultBg: '#f4f1e7' },
+    Segmented: { itemSelectedBg: '#2b352e' },
+    Tag: { defaultBg: '#1e2721' },
   },
 };
 

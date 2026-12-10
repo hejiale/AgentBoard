@@ -3,14 +3,15 @@
 @tailwind utilities;
 
 :root {
-  --ab-ink: #14211c;
-  --ab-paper: #f5f2e9;
-  --ab-panel: #fffdf7;
-  --ab-line: #e2dccd;
-  --ab-accent: #2c7a63;
-  --ab-amber: #b8792f;
-  --ab-danger: #b04a3f;
-  color-scheme: light;
+  --ab-ink: #e6efe9;
+  --ab-paper: #0d1210;
+  --ab-panel: #141b17;
+  --ab-line: #263029;
+  --ab-muted: #93a49c;
+  --ab-accent: #57bf9c;
+  --ab-amber: #d99a4e;
+  --ab-danger: #e07364;
+  color-scheme: dark;
 }
 
 * {
@@ -62,7 +63,7 @@ a {
 }
 
 ::selection {
-  background: #cfe6dc;
+  background: rgba(87, 191, 156, 0.28);
 }
 
 ::-webkit-scrollbar {
@@ -71,7 +72,7 @@ a {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #cbc4b2;
+  background: #3a463f;
   border: 3px solid transparent;
   background-clip: content-box;
   border-radius: 999px;
@@ -84,9 +85,9 @@ a {
 .ab-shell-bg {
   background-color: var(--ab-paper);
   background-image:
-    radial-gradient(circle at 12% 8%, rgba(44, 122, 99, 0.08), transparent 34%),
-    radial-gradient(circle at 88% 0%, rgba(184, 121, 47, 0.07), transparent 30%),
-    radial-gradient(rgba(20, 33, 28, 0.09) 1px, transparent 1px);
+    radial-gradient(circle at 12% 8%, rgba(87, 191, 156, 0.1), transparent 36%),
+    radial-gradient(circle at 88% 0%, rgba(217, 154, 78, 0.07), transparent 32%),
+    radial-gradient(rgba(255, 255, 255, 0.05) 1px, transparent 1px);
   background-size:
     auto,
     auto,
@@ -121,7 +122,9 @@ a {
 .ab-card {
   background: var(--ab-panel);
   border: 1px solid var(--ab-line);
-  box-shadow: 0 1px 0 rgba(20, 33, 28, 0.04), 0 14px 36px -30px rgba(20, 33, 28, 0.45);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.03),
+    0 18px 40px -32px rgba(0, 0, 0, 0.9);
 }
 
 .ab-hairline {
@@ -139,9 +142,9 @@ a {
 
 .ab-console {
   overflow: hidden;
-  border: 1px solid #1f2a24;
+  border: 1px solid #223029;
   border-radius: 10px;
-  background: #0d1511;
+  background: #080d0a;
 }
 
 .ab-console-bar {
@@ -149,7 +152,7 @@ a {
   align-items: center;
   gap: 6px;
   border-bottom: 1px solid #223029;
-  background: #151f19;
+  background: #0f1613;
   padding: 8px 12px;
 }
 
@@ -173,7 +176,7 @@ a {
   margin: 0;
   overflow: auto;
   padding: 14px 16px;
-  background: #0d1511;
+  background: #080d0a;
   color: #cfe6d8;
   font-family: 'Cascadia Code', 'Cascadia Mono', Consolas, monospace;
   font-size: 12px;
@@ -205,11 +208,11 @@ a {
 }
 
 .ant-drawer .ant-drawer-body {
-  background: #fbf9f2;
+  background: var(--ab-panel);
 }
 
 .ant-form-item-label > label {
   font-size: 12px;
-  color: #5f6f68;
+  color: var(--ab-muted);
   font-weight: 600;
 }

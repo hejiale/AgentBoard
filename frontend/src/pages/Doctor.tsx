@@ -187,7 +187,7 @@ export default function Doctor() {
               return (
                 <div
                   key={item.key}
-                  className="flex items-start gap-3 rounded-lg px-3 py-3 hover:bg-[#f8f5ec]"
+                  className="flex items-start gap-3 rounded-lg px-3 py-3 hover:bg-wash"
                 >
                   <span className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${meta.dot}`} />
                   <div className="min-w-0 flex-1">
@@ -240,7 +240,7 @@ export default function Doctor() {
           {integrationsLoading && <Skeleton active paragraph={{ rows: 5 }} />}
           {!integrationsLoading && integrations && (
             <>
-              <div className="rounded-lg border border-line bg-white/60 px-3 py-2.5">
+              <div className="rounded-lg border border-line bg-wash px-3 py-2.5">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-[12.5px] font-medium">MCP</span>
                   <Tag
@@ -259,7 +259,7 @@ export default function Doctor() {
                 </pre>
               </div>
 
-              <div className="rounded-lg border border-line bg-white/60 px-3 py-2.5">
+              <div className="rounded-lg border border-line bg-wash px-3 py-2.5">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-[12.5px] font-medium">api-doctor 插件</span>
                   <Tag
@@ -285,7 +285,7 @@ export default function Doctor() {
                 </div>
               </div>
 
-              <div className="rounded-lg border border-line bg-white/60 px-3 py-2.5">
+              <div className="rounded-lg border border-line bg-wash px-3 py-2.5">
                 <div className="text-[12.5px] font-medium">MCP 启动脚本</div>
                 <div className="mt-2 grid gap-1.5 sm:grid-cols-2">
                   {Object.entries(integrations.scripts).map(([name, item]) => (
@@ -310,7 +310,7 @@ export default function Doctor() {
               </div>
 
               {installResults.length > 0 && (
-                <div className="rounded-lg border border-line bg-white/60 px-3 py-2.5">
+                <div className="rounded-lg border border-line bg-wash px-3 py-2.5">
                   <div className="text-[12.5px] font-medium">最近一次安装结果</div>
                   <div className="mt-2 space-y-1.5">
                     {installResults.map((item) => (

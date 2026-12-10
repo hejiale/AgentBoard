@@ -426,6 +426,7 @@ export interface SettingsData {
     projects: ProjectItem[];
     activeProjectId: string;
     opencodeConfigDir: string;
+    generationModel?: string;
     browser: {
       executable?: string;
       port: number;

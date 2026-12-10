@@ -136,7 +136,7 @@ function AnnotationList({ items }: { items: KbAnnotation[] }) {
   return (
     <div className="space-y-2">
       {items.map((item) => (
-        <div key={item.id} className="rounded-lg border border-line bg-white/60 px-3 py-2">
+        <div key={item.id} className="rounded-lg border border-line bg-wash px-3 py-2">
           <div className="flex flex-wrap items-center gap-2">
             <Tag variant="filled" className="!m-0 !text-[10px]">
               {NOTE_LABELS[item.kind] ?? item.kind}
@@ -815,7 +815,7 @@ export default function Knowledge({ session, initialQuery, onQueryConsumed }: Pr
                       key={`${hit.documentId}:${hit.chunkId}`}
                       type="button"
                       onClick={() => openDocument(hit.documentId)}
-                      className="ab-card block w-full cursor-pointer rounded-xl px-4 py-3 text-left transition-colors hover:border-accent/40 hover:bg-[#fbf9f2]"
+                      className="ab-card block w-full cursor-pointer rounded-xl px-4 py-3 text-left transition-colors hover:border-accent/40 hover:bg-wash-strong"
                     >
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-[13px] font-semibold">{hit.title}</span>
@@ -1076,7 +1076,7 @@ export default function Knowledge({ session, initialQuery, onQueryConsumed }: Pr
 
             <div>
               <div className="mono-label mb-2 text-[9px] text-muted">Evidence</div>
-              <pre className="ab-code max-h-[420px] overflow-auto rounded-lg border border-line bg-[#f8f5ec] p-3 text-[11.5px] leading-5 whitespace-pre-wrap">
+              <pre className="ab-code max-h-[420px] overflow-auto rounded-lg border border-line bg-wash p-3 text-[11.5px] leading-5 whitespace-pre-wrap">
                 {document.content}
               </pre>
             </div>
@@ -1136,7 +1136,7 @@ export default function Knowledge({ session, initialQuery, onQueryConsumed }: Pr
         destroyOnHidden
       >
         {editingError && (
-          <div className="mb-4 rounded-lg border border-line bg-white/60 px-3 py-2">
+          <div className="mb-4 rounded-lg border border-line bg-wash px-3 py-2">
             <div className="break-words text-[12px]">{editingError.text}</div>
             <div className="mt-1 flex flex-wrap gap-2 text-[10px] text-muted">
               <span>出现 {editingError.occurrences} 次</span>

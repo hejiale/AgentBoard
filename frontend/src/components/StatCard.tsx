@@ -41,7 +41,7 @@ export default function StatCard({ label, value, hint, tone = 'default', onClick
         type="button"
         onClick={onClick}
         aria-label={`查看 ${label} 详情`}
-        className="ab-card group w-full cursor-pointer rounded-xl px-5 py-4 text-left transition-colors hover:border-accent/40 hover:bg-[#fbf9f2] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+        className="ab-card group w-full cursor-pointer rounded-xl px-5 py-4 text-left transition-colors hover:border-accent/40 hover:bg-wash-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
       >
         {body}
       </button>

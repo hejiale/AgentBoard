@@ -505,7 +505,7 @@ export default function Prompts({ session }: Props) {
           </div>
 
           {formKind === 'command' && (
-            <div className="rounded-lg border border-line bg-[#f8f5ec] p-3">
+            <div className="rounded-lg border border-line bg-wash p-3">
               <div className="mono-label mb-2 text-[9px] text-muted">命令元数据</div>
               <div className="grid grid-cols-2 gap-3">
                 <Form.Item label="Agent" name={['meta', 'agent']} className="!mb-2">
@@ -541,7 +541,7 @@ export default function Prompts({ session }: Props) {
         ) : (
           <div className="max-h-[520px] space-y-2 overflow-auto">
             {versions.map((version) => (
-              <div key={version.id} className="rounded-lg border border-line bg-white/60 p-3">
+              <div key={version.id} className="rounded-lg border border-line bg-wash p-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <Tag className="!m-0 !text-[10px]">{version.note || 'update'}</Tag>
                   <span className="ab-code text-[10px] text-muted">

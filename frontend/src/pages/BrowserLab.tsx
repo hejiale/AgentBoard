@@ -52,7 +52,7 @@ const LEVEL_DOT: Record<string, string> = {
   error: 'bg-danger',
   warning: 'bg-amber',
   info: 'bg-accent',
-  debug: 'bg-[#9aa8a1]',
+  debug: 'bg-[#5f6f68]',
 };
 
 const STATE_LABEL: Record<BrowserScan['state'], string> = {
@@ -94,7 +94,7 @@ function EventRow({ event }: { event: BrowserEvent }) {
   return (
     <div className="flex items-start gap-3 border-b border-line/70 px-3 py-2 last:border-b-0">
       <span
-        className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${LEVEL_DOT[event.level] ?? 'bg-[#9aa8a1]'}`}
+        className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${LEVEL_DOT[event.level] ?? 'bg-[#5f6f68]'}`}
       />
       <span className="ab-code w-[62px] shrink-0 text-[10px] text-muted">{timeOf(event.at)}</span>
       <span className="min-w-0 flex-1 break-words text-[12px] leading-5">{event.text}</span>
@@ -113,7 +113,7 @@ function EventPanel({
   empty: string;
 }) {
   return (
-    <div className="overflow-hidden rounded-lg border border-line bg-white/60">
+    <div className="overflow-hidden rounded-lg border border-line bg-wash">
       <div className="border-b border-line px-3 py-2 text-[11.5px] font-medium">{title}</div>
       <div className="max-h-[300px] overflow-auto">
         {events.length === 0 ? (
@@ -165,7 +165,7 @@ function ScanPageDetail({
           description={<span className="text-[12px]">{page.error}</span>}
         />
       )}
-      <div className="overflow-hidden rounded-lg border border-line bg-[#eae5d8]">
+      <div className="overflow-hidden rounded-lg border border-line bg-black/25">
         {page.screenshot ? (
           <img src={page.screenshot.url} alt="接口报错页面截图" className="block h-auto w-full" />
         ) : (
@@ -210,7 +210,7 @@ function SummaryItem({
   const color =
     tone === 'danger' ? 'text-danger' : tone === 'accent' ? 'text-accent' : 'text-ink';
   return (
-    <div className="rounded-lg border border-line bg-white/55 px-3 py-2.5">
+    <div className="rounded-lg border border-line bg-wash px-3 py-2.5">
       <div className="mono-label text-[8px] text-muted">{label}</div>
       <div className={`mt-1 text-[16px] font-semibold leading-none ${color}`}>{value}</div>
     </div>
@@ -530,7 +530,7 @@ export default function BrowserLab({ session, onCreateTestCase }: Props) {
         <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-line pt-3 text-[11px] text-muted">
           <span className="flex items-center gap-1.5">
             <span
-              className={`h-1.5 w-1.5 rounded-full ${status?.running ? 'bg-accent' : status?.cdp ? 'bg-amber' : 'bg-[#c3bba8]'}`}
+              className={`h-1.5 w-1.5 rounded-full ${status?.running ? 'bg-accent' : status?.cdp ? 'bg-amber' : 'bg-[#55645c]'}`}
             />
             {status?.running ? '已连接页面' : status?.cdp ? 'CDP 就绪' : '浏览器未启动'}
           </span>
@@ -551,17 +551,17 @@ export default function BrowserLab({ session, onCreateTestCase }: Props) {
       {!scan ? (
         <div className="ab-card rounded-xl">
           <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
-            <div className="mb-5 grid h-14 w-14 place-items-center rounded-2xl border border-line bg-[#f8f5ec] text-[22px] text-accent">
+            <div className="mb-5 grid h-14 w-14 place-items-center rounded-2xl border border-line bg-wash text-[22px] text-accent">
               <ThunderboltOutlined />
             </div>
             <div className="text-[16px] font-semibold">选好项目，填上账号密码，然后打开页面</div>
             <p className="mb-6 mt-2 max-w-[620px] text-[12.5px] leading-6 text-muted">
               AgentBoard 会用 Edge 打开入口地址并自动登录，然后遍历同源链接；只有当页面出现接口报错时才截图。截图保存到所选项目的
-              <span className="ab-code mx-1 rounded bg-[#f3efe4] px-1.5 py-0.5">
+              <span className="ab-code mx-1 rounded bg-wash-strong px-1.5 py-0.5">
                 .agentboard/browser-lab/
               </span>
               下，console、网络日志和报告写入 AgentBoard 数据目录的
-              <span className="ab-code mx-1 rounded bg-[#f3efe4] px-1.5 py-0.5">
+              <span className="ab-code mx-1 rounded bg-wash-strong px-1.5 py-0.5">
                 logs/browser-lab/
               </span>
               下。
@@ -572,7 +572,7 @@ export default function BrowserLab({ session, onCreateTestCase }: Props) {
                 ['02', '自动登录', '账号密码只用于本次巡检'],
                 ['03', '收集证据', '只截接口报错页面'],
               ].map(([n, title, detail]) => (
-                <div key={n} className="rounded-lg border border-line bg-white/50 px-3 py-3">
+                <div key={n} className="rounded-lg border border-line bg-wash px-3 py-3">
                   <div className="ab-code text-[10px] text-accent">{n}</div>
                   <div className="mt-1 text-[12.5px] font-medium">{title}</div>
                   <div className="text-[11px] text-muted">{detail}</div>

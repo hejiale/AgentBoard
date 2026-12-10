@@ -248,10 +248,19 @@ class McpInstallPayload(BaseModel):
 class SettingsPayload(BaseModel):
     projectRoot: str | None = None
     opencodeConfigDir: str | None = None
+    generationModel: str | None = Field(default=None, max_length=200)
     dataDir: str | None = Field(default=None, max_length=1000)
     browserPort: int | None = Field(default=None, ge=1024, le=65535)
     viewportWidth: int | None = Field(default=None, ge=320, le=3840)
     viewportHeight: int | None = Field(default=None, ge=240, le=2160)
+
+    @field_validator("generationModel")
+    @classmethod
+    def _check_generation_model(cls, value: str | None) -> str:
+        value = (value or "").strip()
+        if value and not MODEL_RE.match(value):
+            raise ValueError("generationModel 需要写成 provider/model 或 provider/model#variant")
+        return value
 
 
 class TestCasePayload(BaseModel):

@@ -512,7 +512,7 @@ export default function AgentDrawer({
       }
     >
       {mode === 'create' && (
-        <div className="mb-4 flex items-center gap-2 rounded-lg border border-line bg-[#f7f4ec] px-3 py-2.5">
+        <div className="mb-4 flex items-center gap-2 rounded-lg border border-line bg-wash px-3 py-2.5">
           <span className="mono-label text-[9px] text-muted">Template</span>
           <Select
             size="small"
@@ -661,7 +661,7 @@ export default function AgentDrawer({
                   />
                 </Form.Item>
 
-                <div className="mb-4 rounded-lg border border-line bg-[#fbf9f2] p-3">
+                <div className="mb-4 rounded-lg border border-line bg-wash-strong p-3">
                   <div className="mb-2 text-[12px] font-semibold">能力与路由</div>
                   <div className="grid gap-3 sm:grid-cols-2">
                     <Form.Item
@@ -774,7 +774,7 @@ export default function AgentDrawer({
                       {fields.map((field) => (
                         <div
                           key={field.key}
-                          className="flex items-start gap-2 rounded-lg border border-line bg-white/60 px-2.5 py-2"
+                          className="flex items-start gap-2 rounded-lg border border-line bg-wash px-2.5 py-2"
                         >
                           <Form.Item
                             name={[field.name, 'action']}
@@ -878,7 +878,7 @@ export default function AgentDrawer({
                 <div className="mb-2 text-[11px] text-muted">
                   Agent Profile 会写入同目录的 &lt;id&gt;.agentboard.json，不进入 OpenCode frontmatter。
                 </div>
-                <pre className="ab-code m-0 max-h-[620px] overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-[#fbf9f2] p-4 text-[12px] leading-6 text-ink">
+                <pre className="ab-code m-0 max-h-[620px] overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-wash-strong p-4 text-[12px] leading-6 text-ink">
                   {check?.markdown ?? preview}
                 </pre>
               </div>

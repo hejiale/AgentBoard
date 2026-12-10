@@ -2,13 +2,13 @@ import { useEffect, useMemo, useState } from 'react';
 import { Alert, App as AntApp, Button, Checkbox, Empty, Select, Tag } from 'antd';
 import { DiffOutlined, ReloadOutlined, SyncOutlined } from '@ant-design/icons';
 import type { SessionBootstrap } from '../api';
-import { postJson } from '../api';
+import { api, postJson } from '../api';
 import PageHeader from '../components/PageHeader';
 
 interface SyncChange {
   kind: 'agents' | 'skills' | 'commands';
   name: string;
-  status: 'new' | 'modified' | 'same' | 'deleted';
+  status: 'new' | 'modified' | 'same' | 'deleted' | 'unreadable';
   source: string;
   target: string;
 }
@@ -20,11 +20,37 @@ interface SyncPreview {
     modified: number;
     same: number;
     deleted: number;
+    unreadable?: number;
     skipped?: number;
   };
   changes: SyncChange[];
   total: number;
   hasChanges: boolean;
+}
+
+interface PendingGeneration {
+  kind: 'agents' | 'skills';
+  name: string;
+  target: string;
+  jobId?: string | null;
+  error?: string;
+  projectId?: string;
+}
+
+interface SkippedDescription {
+  kind: 'agents' | 'skills';
+  name: string;
+  path: string;
+  reason: string;
+  projectId?: string;
+}
+
+interface SyncJobSnapshot {
+  id: string;
+  kind: string;
+  status: 'running' | 'done' | 'error';
+  markdown?: string | null;
+  error?: string | null;
 }
 
 interface SyncResult extends SyncPreview {
@@ -36,6 +62,8 @@ interface SyncResult extends SyncPreview {
   preview?: SyncPreview;
   repairedSkills?: { name?: string; path: string; projectId?: string }[];
   corruptedSkills?: { name?: string; path: string; projectId?: string }[];
+  pendingGenerations?: PendingGeneration[];
+  skippedDescriptions?: SkippedDescription[];
   reload?: { ok: boolean; output: string };
 }
 
@@ -47,9 +75,10 @@ const KIND_LABEL: Record<SyncChange['kind'], string> = {
 
 const STATUS_LABEL: Record<SyncChange['status'], string> = {
   new: '新增',
-  modified: '修改',
+  modified: '描述变更',
   same: '相同',
   deleted: '仅 AgentBoard 有',
+  unreadable: '描述乱码',
 };
 
 const STATUS_COLOR: Record<SyncChange['status'], string> = {
@@ -57,6 +86,7 @@ const STATUS_COLOR: Record<SyncChange['status'], string> = {
   modified: 'gold',
   same: 'default',
   deleted: 'red',
+  unreadable: 'volcano',
 };
 
 interface Props {
@@ -73,6 +103,8 @@ export default function Sync({ session }: Props) {
   const [preview, setPreview] = useState<SyncPreview | null>(null);
   const [result, setResult] = useState<SyncResult | null>(null);
   const [busy, setBusy] = useState<'preview' | 'apply' | null>(null);
+  const [generations, setGenerations] = useState<PendingGeneration[]>([]);
+  const [jobStates, setJobStates] = useState<Record<string, SyncJobSnapshot>>({});
 
   useEffect(() => {
     const ids = new Set(session.projects.map((project) => project.id));
@@ -86,7 +118,70 @@ export default function Sync({ session }: Props) {
   useEffect(() => {
     setPreview(null);
     setResult(null);
+    setGenerations([]);
+    setJobStates({});
   }, [projectId]);
+
+  useEffect(() => {
+    const ids = generations
+      .map((item) => item.jobId)
+      .filter((id): id is string => Boolean(id));
+    if (ids.length === 0) return undefined;
+    let cancelled = false;
+    let timer: number | undefined;
+
+    const tick = async () => {
+      let entries: SyncJobSnapshot[] = [];
+      try {
+        const data = await api<{ jobs: SyncJobSnapshot[] }>(
+          `/projects/sync/jobs?ids=${encodeURIComponent(ids.join(','))}`,
+        );
+        const byId = new Map(data.jobs.map((job) => [job.id, job]));
+        entries = ids.map(
+          (id) =>
+            byId.get(id) ?? {
+              id,
+              kind: '',
+              status: 'error',
+              error: '生成任务已过期，请手动重新生成',
+            },
+        );
+      } catch (err) {
+        entries = ids.map((id) => ({
+          id,
+          kind: '',
+          status: 'error',
+          error: (err as Error).message,
+        }));
+      }
+      if (cancelled) return;
+      setJobStates((previous) => {
+        const next = { ...previous };
+        entries.forEach((entry) => {
+          next[entry.id] = entry;
+        });
+        return next;
+      });
+      if (entries.some((entry) => entry.status === 'running')) {
+        timer = window.setTimeout(tick, 2000);
+      } else {
+        const failed = entries.filter((entry) => entry.status === 'error').length;
+        if (failed > 0) {
+          message.warning(`AI 生成完成，但有 ${failed} 个正文失败，请稍后重试`);
+        } else {
+          message.success('AI 已根据最新描述更新正文');
+        }
+        loadPreview();
+      }
+    };
+
+    timer = window.setTimeout(tick, 1500);
+    return () => {
+      cancelled = true;
+      if (timer) window.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [generations]);
 
   const project = useMemo(
     () => session.projects.find((item) => item.id === projectId),
@@ -106,6 +201,10 @@ export default function Sync({ session }: Props) {
       if (data.hasChanges) {
         message.success(
           `发现 ${data.counts.new} 个新增、${data.counts.modified} 个修改、${data.counts.deleted} 个仅 AgentBoard 有的条目`,
+        );
+      } else if ((data.counts.unreadable ?? 0) > 0) {
+        message.warning(
+          `没有可导入的描述变更；${data.counts.unreadable} 个条目描述乱码，已跳过`,
         );
       } else {
         message.info('项目目录与 AgentBoard 项目副本一致');
@@ -127,6 +226,8 @@ export default function Sync({ session }: Props) {
       return;
     }
     setBusy('apply');
+    setGenerations([]);
+    setJobStates({});
     try {
       const data = await postJson<SyncResult>('/projects/sync', {
         projectId,
@@ -135,13 +236,19 @@ export default function Sync({ session }: Props) {
       });
       setResult(data);
       setPreview(data.preview ?? preview);
+      setGenerations(data.pendingGenerations ?? []);
       const parts = [
         data.counts.new ? `新增 ${data.counts.new}` : '',
         data.counts.modified ? `修改 ${data.counts.modified}` : '',
         data.counts.deleted ? `删除 ${data.counts.deleted}` : '',
         data.counts.skipped ? `跳过 ${data.counts.skipped}` : '',
       ].filter(Boolean);
-      message.success(`导入完成：${parts.join('，') || '没有变化'}`);
+      const pending = data.pendingGenerations?.length ?? 0;
+      message.success(
+        `导入完成：${parts.join('，') || '没有变化'}${
+          pending ? `；${pending} 个正文正在后台由 AI 生成` : ''
+        }`,
+      );
       if (data.reload && !data.reload.ok) {
         message.warning(`导入完成，但 opencode reload 未成功：${data.reload.output}`);
       }
@@ -153,13 +260,20 @@ export default function Sync({ session }: Props) {
   };
 
   const visibleChanges = (preview?.changes ?? []).filter((item) => item.status !== 'same');
+  const generationEntries = generations.map((item) => ({
+    ...item,
+    state: item.jobId ? jobStates[item.jobId] : undefined,
+  }));
+  const generationDone = generationEntries.filter(
+    (item) => item.state?.status === 'done' || item.state?.status === 'error',
+  ).length;
 
   return (
     <div>
       <PageHeader
         eyebrow="Project import"
         title="同步项目配置"
-        description="单向把项目目录里的 Agent / Skill / Command 导入 AgentBoard。先扫描差异，再决定是否覆盖同名条目；项目目录里的原文件不会被修改。"
+        description="单向把项目目录里的 Agent / Skill / Command 导入 AgentBoard。Agent / Skill 按描述判断变化：描述变了就先更新描述，再由 AI 在后台重新生成正文；描述乱码则跳过。项目目录里的原文件不会被修改。"
         actions={
           <Button icon={<ReloadOutlined />} onClick={loadPreview} loading={busy === 'preview'}>
             重新扫描
@@ -253,11 +367,12 @@ export default function Sync({ session }: Props) {
         </div>
       ) : (
         <>
-          <div className="mb-4 grid gap-3 sm:grid-cols-4">
+          <div className="mb-4 grid gap-3 sm:grid-cols-5">
             {(
               [
                 ['新增', preview.counts.new, 'text-accent'],
-                ['修改', preview.counts.modified, 'text-amber'],
+                ['描述变更', preview.counts.modified, 'text-amber'],
+                ['描述乱码', preview.counts.unreadable ?? 0, 'text-danger'],
                 ['仅 AgentBoard 有', preview.counts.deleted, 'text-danger'],
                 ['相同', preview.counts.same, 'text-muted'],
               ] as const
@@ -268,6 +383,20 @@ export default function Sync({ session }: Props) {
               </div>
             ))}
           </div>
+
+          {(preview.counts.unreadable ?? 0) > 0 && (
+            <Alert
+              className="mb-4"
+              type="warning"
+              showIcon
+              message={`${preview.counts.unreadable} 个 Agent / Skill 描述乱码，导入时会跳过`}
+              description={
+                <div className="text-[12px] leading-6">
+                  这些条目的项目源文件连 description 都读不出来，AgentBoard 会保留现有副本，不会用乱码覆盖。
+                </div>
+              }
+            />
+          )}
 
           <div className="ab-card rounded-xl">
             <div className="flex items-center justify-between border-b border-line px-5 py-3">
@@ -298,8 +427,12 @@ export default function Sync({ session }: Props) {
                     </span>
                     {item.status === 'deleted' ? (
                       <span className="text-[10px] text-muted">仅存在于 AgentBoard</span>
+                    ) : item.status === 'unreadable' ? (
+                      <span className="text-[10px] text-danger">描述乱码，导入时跳过</span>
+                    ) : item.status === 'modified' ? (
+                      <span className="text-[10px] text-muted">描述已变化，AI 将重新生成正文</span>
                     ) : (
-                      <span className="text-[10px] text-muted">来自项目目录</span>
+                      <span className="text-[10px] text-muted">来自项目目录，新增后由 AI 生成正文</span>
                     )}
                   </div>
                 ))}
@@ -319,6 +452,59 @@ export default function Sync({ session }: Props) {
                     Agent {result.agents} · Skill {result.skills} · Command {result.commands}
                   </div>
                   <div className="ab-code break-all">备份：{result.backupDir}</div>
+                </div>
+              }
+            />
+          )}
+
+          {result && generationEntries.length > 0 && (
+            <Alert
+              className="mt-3"
+              type={generationDone === generationEntries.length ? 'success' : 'info'}
+              showIcon
+              message={`正文 AI 重新生成：${generationDone}/${generationEntries.length}`}
+              description={
+                <div className="space-y-1 text-[12px] leading-6">
+                  {generationEntries.map((item) => (
+                    <div key={`${item.kind}:${item.name}`} className="flex flex-wrap items-center gap-2">
+                      <Tag variant="filled" className="!m-0 !text-[10px]">
+                        {KIND_LABEL[item.kind]}
+                      </Tag>
+                      <span className="ab-code min-w-0 flex-1 break-all text-[11px]">
+                        {item.name}
+                      </span>
+                      <span className="text-[11px] text-muted">
+                        {item.error
+                          ? item.error
+                          : item.state?.status === 'done'
+                            ? '已完成'
+                            : item.state?.status === 'error'
+                              ? item.state.error || '生成失败'
+                              : item.jobId
+                                ? '生成中…'
+                                : '未加入队列'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              }
+            />
+          )}
+
+          {result && (result.skippedDescriptions?.length ?? 0) > 0 && (
+            <Alert
+              className="mt-3"
+              type="warning"
+              showIcon
+              message={`${result.skippedDescriptions?.length} 个条目的描述乱码，已跳过`}
+              description={
+                <div className="text-[12px] leading-6">
+                  项目里这些 Agent / Skill 连描述都读不出来，AgentBoard 副本保持原样：
+                  <span className="ab-code ml-1">
+                    {result.skippedDescriptions
+                      ?.map((item) => `${KIND_LABEL[item.kind]} ${item.name}`)
+                      .join('、')}
+                  </span>
                 </div>
               }
             />

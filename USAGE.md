@@ -142,10 +142,15 @@ pnpm --dir frontend install
 
 - 只处理当前选中的项目；
 - 先备份到 `D:\AgentBoardData\migrations\<timestamp>\`；
-- 再复制到 AgentBoard 的项目副本；
+- Agent / Skill 按 **描述（description）** 判断是否变化，不直接比较正文；
+- 描述有变化时，先更新 AgentBoard 副本里的描述，再由 AI 在后台重新生成正文；
+- 描述本身乱码的条目会跳过并在页面提示，不会用乱码覆盖 AgentBoard 副本；
+- Command 仍按文件内容比较并复制；
 - **保留项目目录里的原文件**；
 - 当前项目有变化时自动 `opencode reload`；
 - 自动校验 Skill 文件流，读取异常时用项目源重写。
+
+> 正文乱码通常来自 Windows 文件流异常：文件头部的描述还能读，正文尾部已经损坏。所以同步只信描述，正文交给 AI 重新生成；如果连描述都读不出来，就保持 AgentBoard 现有副本不变。
 
 注意：
 

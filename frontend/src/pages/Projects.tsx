@@ -373,7 +373,7 @@ export default function Projects({ session, onChanged }: Props) {
           <Form.Item label="显示名称" name="name" extra={`留空则使用目录名；例如 ${shortPath('D:\\work\\my-project', 1)}`}>
             <Input placeholder="例如 my-project" maxLength={80} />
           </Form.Item>
-          <div className="rounded-lg border border-line bg-white/60 px-3 py-2.5 text-[11px] leading-6 text-muted">
+          <div className="rounded-lg border border-line bg-wash px-3 py-2.5 text-[11px] leading-6 text-muted">
             新项目的项目级 Agent / Skill 会保存在 AgentBoard 的
             <span className="ab-code"> projects/&lt;id&gt;/ </span>
             下；切换当前项目时同步到全局 OpenCode，不会写入项目目录。
