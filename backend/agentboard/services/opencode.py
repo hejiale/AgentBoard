@@ -57,6 +57,7 @@ from agentboard.services.skills import (
 )
 from agentboard.services.test_steps import normalize_steps
 from agentboard.services.text_clean import looks_corrupted, strip_control_chars
+from agentboard.services.text_read import read_json_object
 
 log = logging.getLogger("agentboard.opencode")
 
@@ -385,9 +386,9 @@ class OpenCodeService:
         path = self._overlay_path()
         if not path.exists():
             return {"version": 1, "activeProjectId": "", "items": []}
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        data = read_json_object(path)
+        if data is None:
+            log.warning("project overlay is unreadable, ignoring it: %s", path)
             return {"version": 1, "activeProjectId": "", "items": []}
         data.setdefault("version", 1)
         data.setdefault("activeProjectId", "")

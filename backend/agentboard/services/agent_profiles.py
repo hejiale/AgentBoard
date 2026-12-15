@@ -16,6 +16,8 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+from agentboard.services.text_read import read_json_object
+
 log = logging.getLogger(__name__)
 
 PROFILE_SUFFIX = ".agentboard.json"
@@ -124,10 +126,11 @@ def read_profile(agent_path: Path) -> dict[str, Any]:
     path = profile_path(agent_path)
     if not path.is_file():
         return default_profile()
-    try:
-        return normalize_profile(json.loads(path.read_text(encoding="utf-8")))
-    except (OSError, json.JSONDecodeError):
+    data = read_json_object(path)
+    if data is None:
+        log.warning("agent profile is unreadable, falling back to defaults: %s", path)
         return default_profile()
+    return normalize_profile(data)
 
 
 def write_profile(agent_path: Path, profile: Any) -> Path:

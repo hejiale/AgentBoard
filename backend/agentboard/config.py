@@ -19,6 +19,8 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
+from agentboard.services.text_read import read_json_object
+
 APP_NAME = "AgentBoard"
 DEFAULT_PORT = 8787
 
@@ -57,10 +59,7 @@ def read_launcher_home() -> str:
     path = launcher_config_path()
     if not path.is_file():
         return ""
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return ""
+    data = read_json_object(path)
     if not isinstance(data, dict):
         return ""
     return str(data.get("home") or "").strip()
@@ -71,12 +70,9 @@ def write_launcher_home(home: str | Path) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     data: dict[str, Any] = {}
     if path.is_file():
-        try:
-            stored = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(stored, dict):
-                data = stored
-        except (OSError, json.JSONDecodeError):
-            pass
+        stored = read_json_object(path)
+        if isinstance(stored, dict):
+            data = stored
     data["home"] = str(Path(home).expanduser().resolve())
     path.write_text(
         json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
@@ -236,12 +232,9 @@ class Settings:
     def _load_config(self) -> dict[str, Any]:
         data = self._defaults()
         if self.config_path.exists():
-            try:
-                stored = json.loads(self.config_path.read_text(encoding="utf-8"))
-                if isinstance(stored, dict):
-                    data = _merge(data, stored)
-            except (OSError, json.JSONDecodeError):
-                pass
+            stored = read_json_object(self.config_path)
+            if isinstance(stored, dict):
+                data = _merge(data, stored)
         data, changed = self._normalise_projects(data)
         self._projects_need_save = changed
         return data

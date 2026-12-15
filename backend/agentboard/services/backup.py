@@ -7,6 +7,7 @@ files byte-for-byte and deletes files that did not exist before.
 from __future__ import annotations
 
 import json
+import logging
 import secrets
 import shutil
 import threading
@@ -16,6 +17,9 @@ from pathlib import Path
 from typing import Any
 
 from agentboard.config import Settings
+from agentboard.services.text_read import read_json_object
+
+log = logging.getLogger(__name__)
 
 
 class BackupStore:
@@ -28,9 +32,9 @@ class BackupStore:
     def _load(self) -> dict[str, Any]:
         if not self.path.exists():
             return {"version": 1, "backups": [], "owned": {"global": [], "project": []}}
-        try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        data = read_json_object(self.path)
+        if data is None:
+            log.warning("backup manifest is unreadable, starting from an empty one: %s", self.path)
             data = {}
         data.setdefault("version", 1)
         data.setdefault("backups", [])
