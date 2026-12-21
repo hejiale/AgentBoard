@@ -180,6 +180,64 @@ def extract_hints(text: str) -> dict[str, Any]:
     }
 
 
+_REQUEST_URL_RE = re.compile(r"request\s*url|status\s*code|--data-raw|--data-binary", re.IGNORECASE)
+_HTTP_LINE_RE = re.compile(r"\bHTTP(?:/\d(?:\.\d+)?)?\s+[45]\d{2}\b", re.IGNORECASE)
+_EXCEPTION_RE = re.compile(r"\b(traceback|exception|uncaught|typeerror|referenceerror)\b", re.IGNORECASE)
+
+
+def classify_ocr_text(text: str) -> dict[str, Any]:
+    """Classify OCR text into API-error screenshot vs UI screenshot.
+
+    This is intentionally heuristic and local; it only decides which Agent
+    should receive the image, never whether an endpoint is correct.
+    """
+
+    clean = redact_secrets(text or "")
+    hints = extract_hints(clean)
+    paths = list(hints.get("paths") or [])
+    endpoint_like = any(
+        re.match(r"^/(?:api|bw-api)?/?[A-Za-z0-9_-]+/", path)
+        for path in paths
+    )
+    strong_api = bool(
+        hints.get("status")
+        or hints.get("operationId")
+        or _CURL_RE.search(clean)
+        or _REQUEST_URL_RE.search(clean)
+        or _HTTP_LINE_RE.search(clean)
+        or _EXCEPTION_RE.search(clean)
+        or (hints.get("method") and paths)
+    )
+    api_error = strong_api or (endpoint_like and bool(hints.get("errorLines")))
+    if api_error:
+        kind = "api_error"
+        reason = "api_signal"
+    elif clean.strip():
+        kind = "ui"
+        reason = "ocr_without_api_signal"
+    else:
+        kind = "unknown"
+        reason = "empty_ocr"
+    return {
+        "ok": True,
+        "kind": kind,
+        "reason": reason,
+        "text": clean[:2000],
+        "hints": hints,
+    }
+
+
+def classify_image(path: Path) -> dict[str, Any]:
+    ocr = ocr_image(path)
+    result = classify_ocr_text(str(ocr.get("text") or ""))
+    result["imagePath"] = str(path)
+    result["ocr"] = {
+        "engine": ocr.get("engine") or "",
+        "lineCount": len(ocr.get("lines") or []),
+    }
+    return result
+
+
 def resolve_project(
     settings: Settings,
     project_id: str | None = None,

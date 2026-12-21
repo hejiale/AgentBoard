@@ -16,6 +16,7 @@ export interface AgentProfile {
   denyPaths: string[];
   owner: string;
   version: string;
+  routePriority?: number;
 }
 
 export interface AgentSummary {
@@ -129,7 +130,51 @@ export interface AgentRouteRecord {
   label?: string;
   reason: string;
   image: boolean;
+  imageKind?: string;
   candidates?: Array<{ agent: string; blocked: boolean }>;
+}
+
+export interface AgentRouteEvalCase {
+  text: string;
+  expected: string;
+  actual: string;
+  passed: boolean;
+  reason: string;
+}
+
+export interface AgentRouteEvaluation {
+  total: number;
+  passed: number;
+  failed: number;
+  accuracy: number;
+  cases: AgentRouteEvalCase[];
+  fixturesSource: string;
+  fixturesPath: string;
+  routes: string[];
+  generatedAt: string;
+}
+
+export interface GuardrailRule {
+  id: string;
+  title: string;
+  enforcement: string;
+  skill: string;
+  enforced: boolean;
+  enabledApps: string[];
+}
+
+export interface GuardrailCatalog {
+  projectId: string;
+  projectName: string;
+  source: string;
+  sourceExists: boolean;
+  sourceHash: string;
+  verified: boolean;
+  verification: string;
+  enabledApps: string[];
+  rules: GuardrailRule[];
+  count: number;
+  note: string;
 }
 
 export interface GenerationLog {

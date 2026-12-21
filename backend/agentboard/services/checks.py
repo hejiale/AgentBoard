@@ -1,31 +1,293 @@
 """Project-local check presets (lint / typecheck / build / test).
 
 Only package.json scripts are executed. There is no arbitrary command input.
+Every run is persisted to ``check_runs`` so Agent conclusions can cite a
+checkRunId together with structured failures (Evidence Bundle).
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
+import sqlite3
 import subprocess
 import threading
 import time
+import uuid
+from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from agentboard.config import Settings
 from agentboard.services.api_diagnose import resolve_project
 
 PRESETS = ("lint", "typecheck", "type-check", "build", "test")
 MAX_OUTPUT = 20_000
+MAX_FAILURES = 100
+
+_ESLINT_LOC_RE = re.compile(
+    r"^\s+(\d+):(\d+)\s+(error|warning)\s+(.+?)(?:\s{2,}([\w@/-]+))?\s*$"
+)
+_TSC_RE = re.compile(r"^(.+?)\((\d+),(\d+)\):\s+(error|warning)\s+(.+)$")
+_FILE_LOC_RE = re.compile(
+    r"^(.+?\.[A-Za-z0-9]+):(\d+):(\d+)\s+(?:-\s+)?(error|warning)\s+(.+?)$"
+)
+_RULE_SUFFIX_RE = re.compile(r"\s{2,}([\w@/-]+)\s*$")
+_HEADER_FILE_RE = re.compile(r"^(?:[A-Za-z]:[\\/].+|[\w./\\-]+)/?.*\.(?:[cm]?[jt]sx?|json|md|css)$")
+
+
+def parse_check_failures(
+    stdout: str,
+    stderr: str,
+    exit_code: int | None,
+) -> list[dict[str, Any]]:
+    """Extract structured failures from common ESLint / tsc / generic output."""
+
+    failures: list[dict[str, Any]] = []
+    seen: set[tuple[str, Any, Any, str]] = set()
+    current_file = ""
+
+    def add(
+        file: str,
+        line: int | None,
+        column: int | None,
+        message: str,
+        rule: str = "",
+    ) -> None:
+        text = message.strip()[:1000]
+        if not text:
+            return
+        key = (file, line, column, text)
+        if key in seen:
+            return
+        seen.add(key)
+        failures.append(
+            {
+                "file": file,
+                "line": line,
+                "column": column,
+                "message": text,
+                "rule": rule,
+            }
+        )
+
+    for raw in (stdout or "").splitlines() + (stderr or "").splitlines():
+        line = raw.rstrip()
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if not line[:1].isspace() and _HEADER_FILE_RE.match(stripped) and ":" not in stripped[-6:]:
+            current_file = stripped
+            continue
+        tsc = _TSC_RE.match(stripped)
+        if tsc:
+            add(tsc.group(1), int(tsc.group(2)), int(tsc.group(3)), tsc.group(5), "typescript")
+        else:
+            lint_loc = _ESLINT_LOC_RE.match(line)
+            if lint_loc:
+                message = lint_loc.group(4).strip()
+                rule = lint_loc.group(5) or ""
+                if not rule:
+                    suffix = _RULE_SUFFIX_RE.search(message)
+                    if suffix:
+                        rule = suffix.group(1)
+                        message = message[: suffix.start()].strip()
+                add(
+                    current_file,
+                    int(lint_loc.group(1)),
+                    int(lint_loc.group(2)),
+                    message,
+                    rule,
+                )
+                continue
+            file_loc = _FILE_LOC_RE.match(stripped)
+            if file_loc:
+                message = file_loc.group(5).strip()
+                rule = ""
+                suffix = _RULE_SUFFIX_RE.search(message)
+                if suffix:
+                    rule = suffix.group(1)
+                    message = message[: suffix.start()].strip()
+                add(
+                    file_loc.group(1),
+                    int(file_loc.group(2)),
+                    int(file_loc.group(3)),
+                    message,
+                    rule,
+                )
+        if len(failures) >= MAX_FAILURES:
+            break
+
+    if not failures and exit_code not in (0, None):
+        combined = (stderr or "").strip() or (stdout or "").strip()
+        first = next(
+            (
+                item.strip()
+                for item in combined.splitlines()
+                if item.strip() and any(
+                    word in item.lower()
+                    for word in ("error", "failed", "failure", "exception", "错误", "失败")
+                )
+            ),
+            "",
+        )
+        if not first:
+            first = next((item.strip() for item in combined.splitlines() if item.strip()), "")
+        if first:
+            add("", None, None, first[:500], "exit-code")
+    return failures[:MAX_FAILURES]
+
+
+def _now() -> str:
+    return datetime.now().isoformat(timespec="seconds")
 
 
 class CheckService:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
+        self.path = settings.db_path
         self._lock = threading.Lock()
+        self._db_lock = threading.RLock()
+        self._init_db()
 
+    # ------------------------------------------------------------- storage
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self.path, timeout=10)
+        connection.row_factory = sqlite3.Row
+        return connection
+
+    @contextmanager
+    def _db(self) -> Iterator[sqlite3.Connection]:
+        connection = self._connect()
+        try:
+            with connection:
+                yield connection
+        finally:
+            connection.close()
+
+    def _init_db(self) -> None:
+        Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        with self._db_lock, self._db() as connection:
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS check_runs (
+                    id          TEXT PRIMARY KEY,
+                    project_id  TEXT NOT NULL,
+                    preset      TEXT NOT NULL,
+                    command     TEXT NOT NULL DEFAULT '',
+                    cwd         TEXT NOT NULL DEFAULT '',
+                    ok          INTEGER NOT NULL DEFAULT 0,
+                    timeout     INTEGER NOT NULL DEFAULT 0,
+                    exit_code   INTEGER,
+                    duration_ms INTEGER NOT NULL DEFAULT 0,
+                    failures    TEXT NOT NULL DEFAULT '[]',
+                    stdout      TEXT NOT NULL DEFAULT '',
+                    stderr      TEXT NOT NULL DEFAULT '',
+                    created_at  TEXT NOT NULL
+                )
+                """
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_check_runs_project "
+                "ON check_runs(project_id, created_at DESC)"
+            )
+
+    @staticmethod
+    def _row_to_record(row: sqlite3.Row, *, full: bool = True) -> dict[str, Any]:
+        try:
+            failures = json.loads(row["failures"] or "[]")
+        except (TypeError, json.JSONDecodeError):
+            failures = []
+        record: dict[str, Any] = {
+            "id": row["id"],
+            "checkRunId": row["id"],
+            "projectId": row["project_id"],
+            "preset": row["preset"],
+            "command": row["command"],
+            "cwd": row["cwd"],
+            "ok": bool(row["ok"]),
+            "timeout": bool(row["timeout"]),
+            "exitCode": row["exit_code"],
+            "durationMs": row["duration_ms"],
+            "failures": failures if isinstance(failures, list) else [],
+            "failureCount": len(failures) if isinstance(failures, list) else 0,
+            "createdAt": row["created_at"],
+        }
+        if full:
+            record["stdout"] = row["stdout"]
+            record["stderr"] = row["stderr"]
+        else:
+            record["stdoutTail"] = str(row["stdout"])[-1000:]
+            record["stderrTail"] = str(row["stderr"])[-1000:]
+        return record
+
+    def _persist(
+        self,
+        project_id: str,
+        result: dict[str, Any],
+    ) -> dict[str, Any]:
+        run_id = f"chk-{uuid.uuid4().hex[:12]}"
+        created_at = _now()
+        failures = result.get("failures") or []
+        with self._db_lock, self._db() as connection:
+            connection.execute(
+                """
+                INSERT INTO check_runs
+                    (id, project_id, preset, command, cwd, ok, timeout,
+                     exit_code, duration_ms, failures, stdout, stderr, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    run_id,
+                    project_id,
+                    str(result.get("preset") or ""),
+                    str(result.get("command") or ""),
+                    str(result.get("cwd") or ""),
+                    1 if result.get("ok") else 0,
+                    1 if result.get("timeout") else 0,
+                    result.get("exitCode"),
+                    int(result.get("durationMs") or 0),
+                    json.dumps(failures, ensure_ascii=False),
+                    str(result.get("stdout") or "")[-MAX_OUTPUT:],
+                    str(result.get("stderr") or "")[-MAX_OUTPUT:],
+                    created_at,
+                ),
+            )
+        return {
+            **result,
+            "id": run_id,
+            "checkRunId": run_id,
+            "failureCount": len(failures),
+            "createdAt": created_at,
+        }
+
+    def list_runs(
+        self,
+        project_id: str | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        query = "SELECT * FROM check_runs"
+        params: list[Any] = []
+        if project_id:
+            query += " WHERE project_id = ?"
+            params.append(project_id)
+        query += " ORDER BY created_at DESC LIMIT ?"
+        params.append(max(1, min(int(limit or 50), 200)))
+        with self._db_lock, self._db() as connection:
+            rows = connection.execute(query, params).fetchall()
+        return [self._row_to_record(row, full=False) for row in rows]
+
+    def get_run(self, run_id: str) -> dict[str, Any] | None:
+        with self._db_lock, self._db() as connection:
+            row = connection.execute(
+                "SELECT * FROM check_runs WHERE id = ?", (run_id,)
+            ).fetchone()
+        return self._row_to_record(row, full=True) if row else None
+
+    # ------------------------------------------------------------- inspect
     def inspect(self, project_id: str | None = None) -> dict[str, Any]:
         project = resolve_project(self.settings, project_id)
         root = Path(project["path"])
@@ -91,6 +353,10 @@ class CheckService:
         command = [manager, "run", preset]
         timeout = max(10, min(int(timeout_seconds or 180), 600))
         started = time.monotonic()
+        timed_out = False
+        exit_code: int | None = None
+        stdout = ""
+        stderr = ""
         with self._lock:
             try:
                 completed = subprocess.run(
@@ -107,28 +373,21 @@ class CheckService:
                 stdout = completed.stdout or ""
                 stderr = completed.stderr or ""
             except subprocess.TimeoutExpired as exc:
+                timed_out = True
                 stdout = (exc.stdout or "") if isinstance(exc.stdout, str) else ""
                 stderr = (exc.stderr or "") if isinstance(exc.stderr, str) else ""
-                return {
-                    "ok": False,
-                    "timeout": True,
-                    "preset": preset,
-                    "command": " ".join(command),
-                    "cwd": info["root"],
-                    "durationMs": int((time.monotonic() - started) * 1000),
-                    "exitCode": None,
-                    "stdout": stdout[-MAX_OUTPUT:],
-                    "stderr": stderr[-MAX_OUTPUT:],
-                }
         duration = int((time.monotonic() - started) * 1000)
-        return {
-            "ok": exit_code == 0,
-            "timeout": False,
+        failures = parse_check_failures(stdout, stderr, exit_code)
+        result = {
+            "ok": exit_code == 0 and not timed_out,
+            "timeout": timed_out,
             "preset": preset,
             "command": " ".join(command),
             "cwd": info["root"],
             "durationMs": duration,
-            "exitCode": exit_code,
+            "exitCode": None if timed_out else exit_code,
+            "failures": failures,
             "stdout": stdout[-MAX_OUTPUT:],
             "stderr": stderr[-MAX_OUTPUT:],
         }
+        return self._persist(str(info["projectId"]), result)

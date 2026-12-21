@@ -240,6 +240,29 @@ def run_api_diagnose(args: argparse.Namespace) -> None:
             print(f"\n---\n已保存到知识库：{note['documentId']}")
 
 
+def run_classify_image(args: argparse.Namespace) -> None:
+    """Classify a screenshot for routing (API-error vs UI)."""
+
+    import json
+
+    from agentboard.services.api_diagnose import classify_image, classify_ocr_text
+    from agentboard.services.ocr import OcrUnavailable
+
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.stderr.reconfigure(encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        if args.text:
+            result = classify_ocr_text(args.text)
+        else:
+            result = classify_image(Path(args.image))
+    except OcrUnavailable as exc:
+        raise SystemExit(str(exc)) from exc
+    print(json.dumps(result, ensure_ascii=False))
+
+
 def run_save_note(args: argparse.Namespace) -> None:
     """Persist a final troubleshooting report as a KB note.
 
@@ -275,6 +298,16 @@ def run_save_note(args: argparse.Namespace) -> None:
         project = resolve_project(settings, args.project, args.project_path)
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
+
+    if getattr(args, "with_evidence", False):
+        from agentboard.services.evidence import EvidenceService
+
+        bundle = EvidenceService(settings).bundle(str(project["id"]), limit=10)
+        markdown = (
+            markdown.rstrip()
+            + "\n\n"
+            + EvidenceService.render_markdown(bundle)
+        )
 
     knowledge = KnowledgeStore(settings)
     try:
@@ -351,6 +384,9 @@ def cli() -> None:
     diagnose.add_argument("--save", action="store_true")
     diagnose.add_argument("--title", default="截图排查")
     diagnose.add_argument("--json", action="store_true")
+    classify = sub.add_parser("classify-image")
+    classify.add_argument("image", nargs="?", default="")
+    classify.add_argument("--text", default="")
     save_note = sub.add_parser("save-note")
     save_note.add_argument("--file", default="", help="Markdown 文件；不传则从 stdin 读取")
     save_note.add_argument("--title", default="api-doctor 排查记录")
@@ -358,6 +394,11 @@ def cli() -> None:
     save_note.add_argument("--project-path", default="")
     save_note.add_argument("--run-id", default="")
     save_note.add_argument("--author", default="api-doctor")
+    save_note.add_argument(
+        "--with-evidence",
+        action="store_true",
+        help="附加最近的 check_runs / test_runs 验证证据",
+    )
     save_note.add_argument("--json", action="store_true")
     api_scan = sub.add_parser("api-index-scan")
     api_scan.add_argument("--project", default="")
@@ -367,6 +408,9 @@ def cli() -> None:
     command = args.command or "gui"
     if command == "api-diagnose":
         run_api_diagnose(args)
+        return
+    if command == "classify-image":
+        run_classify_image(args)
         return
     if command == "save-note":
         run_save_note(args)

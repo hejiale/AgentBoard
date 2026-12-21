@@ -37,6 +37,7 @@ interface PreviewResult {
   path: string;
   exists: boolean;
   warnings: string[];
+  errors?: string[];
 }
 
 interface Props {
@@ -67,7 +68,7 @@ const ACTIONS = [
 
 const DEFAULT_RULES: PermissionRule[] = [
   { action: 'read', resource: '*', effect: 'allow' },
-  { action: 'edit', resource: '*', effect: 'allow' },
+  { action: 'edit', resource: '*', effect: 'ask' },
   { action: 'shell', resource: '*', effect: 'ask' },
 ];
 
@@ -78,6 +79,7 @@ const DEFAULT_PROFILE: AgentProfile = {
   denyPaths: [],
   owner: '',
   version: '1.0.0',
+  routePriority: 0,
 };
 
 const CAPABILITY_OPTIONS = [
@@ -107,6 +109,7 @@ const profileFields = (profile?: AgentProfile | null) => {
     denyPaths: joinLines(data.denyPaths),
     owner: data.owner,
     version: data.version,
+    routePriority: data.routePriority ?? 0,
   };
 };
 
@@ -354,6 +357,7 @@ export default function AgentDrawer({
         denyPaths: splitLines(values.denyPaths),
         owner: String(values.owner ?? '').trim(),
         version: String(values.version ?? '').trim() || '1.0.0',
+        routePriority: Number(values.routePriority ?? 0) || 0,
       },
       body: values.body ?? '',
     };
@@ -404,7 +408,9 @@ export default function AgentDrawer({
       const result = await postJson<PreviewResult>('/agents/preview', payload);
       setCheck(result);
       setTab('preview');
-      if (result.warnings.length) {
+      if (result.errors?.length) {
+        message.error(`发现 ${result.errors.length} 条阻断项，请先处理`);
+      } else if (result.warnings.length) {
         message.warning(`校验通过，但有 ${result.warnings.length} 条提醒`);
       } else {
         message.success('校验通过');
@@ -532,17 +538,26 @@ export default function AgentDrawer({
       {check && (
         <Alert
           className="mb-4"
-          type={check.warnings.length ? 'warning' : 'success'}
+          type={check.errors?.length ? 'error' : check.warnings.length ? 'warning' : 'success'}
           showIcon
           message={
-            check.warnings.length
-              ? `校验通过，${check.warnings.length} 条提醒`
-              : '校验通过，可以保存'
+            check.errors?.length
+              ? `校验未通过，${check.errors.length} 条阻断项`
+              : check.warnings.length
+                ? `校验通过，${check.warnings.length} 条提醒`
+                : '校验通过，可以保存'
           }
           description={
             <div className="text-[12px]">
               <div className="ab-code break-all">{check.path}</div>
               {check.exists && <div className="mt-1 text-amber">目标文件已存在，会先备份再覆盖</div>}
+              {check.errors && check.errors.length > 0 && (
+                <ul className="mb-0 mt-2 pl-4 text-red-500">
+                  {check.errors.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+              )}
               {check.warnings.length > 0 && (
                 <ul className="mb-0 mt-2 pl-4">
                   {check.warnings.map((warning) => (
@@ -711,9 +726,18 @@ export default function AgentDrawer({
                       <Input.TextArea rows={3} className="ab-code" />
                     </Form.Item>
                   </div>
-                  <Form.Item label="负责人" name="owner" extra="变更追踪用">
-                    <Input placeholder="例如 hejia" />
-                  </Form.Item>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Form.Item label="负责人" name="owner" extra="变更追踪用">
+                      <Input placeholder="例如 hejia" />
+                    </Form.Item>
+                    <Form.Item
+                      label="路由优先级"
+                      name="routePriority"
+                      extra="数字越大越优先；同优先级按能力排序"
+                    >
+                      <InputNumber min={-1000} max={1000} className="!w-full" />
+                    </Form.Item>
+                  </div>
                 </div>
 
                 <Form.Item label="模式" name="mode" rules={[{ required: true }]}>

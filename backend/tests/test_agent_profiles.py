@@ -50,6 +50,52 @@ def test_build_route_table_orders_by_capability():
     assert routes[1]["blockedBy"]
 
 
+def test_route_priority_overrides_capability_rank():
+    agents = [
+        {
+            "id": "bw-api",
+            "description": "api",
+            "profile": _profile(
+                capabilities=["api"],
+                triggers=["swagger"],
+                allowPaths=["src/api/**"],
+            ),
+        },
+        {
+            "id": "api-doctor",
+            "description": "debug",
+            "profile": _profile(
+                capabilities=["debug"],
+                triggers=["swagger"],
+                routePriority=50,
+            ),
+        },
+    ]
+
+    routes = build_route_table(agents)
+    result = route_preview("swagger 生成 api", agents)
+
+    assert [item["agent"] for item in routes] == ["api-doctor", "bw-api"]
+    assert result["matched"]["agent"] == "api-doctor"
+
+
+def test_permission_boundary_errors_block_wildcards():
+    from agentboard.services.agent_profiles import permission_boundary_errors
+
+    errors = permission_boundary_errors(
+        [
+            {"action": "shell", "resource": "*", "effect": "allow"},
+            {"action": "edit", "resource": "*", "effect": "allow"},
+            {"action": "edit", "resource": "apps/*/src/**", "effect": "allow"},
+            {"action": "shell", "resource": "*", "effect": "ask"},
+        ]
+    )
+
+    assert len(errors) == 2
+    assert any("shell" in item for item in errors)
+    assert any("edit" in item for item in errors)
+
+
 def test_subagent_is_not_routed():
     agents = [
         {

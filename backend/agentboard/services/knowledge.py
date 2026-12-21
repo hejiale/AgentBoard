@@ -1571,6 +1571,22 @@ class KnowledgeStore:
             ).fetchall()
         return [self._annotation_row(row) for row in rows]
 
+    def recent_annotations(
+        self,
+        project_id: str | None = None,
+        limit: int = 20,
+    ) -> list[dict[str, Any]]:
+        query = "SELECT * FROM kb_annotations"
+        params: list[Any] = []
+        if project_id:
+            query += " WHERE project_id = ?"
+            params.append(project_id)
+        query += " ORDER BY created_at DESC LIMIT ?"
+        params.append(max(1, min(int(limit or 20), 100)))
+        with self._lock, self._db() as connection:
+            rows = connection.execute(query, params).fetchall()
+        return [self._annotation_row(row) for row in rows]
+
     def add_ocr_note(
         self,
         project_id: str,

@@ -11,7 +11,7 @@ const allowAll: PermissionRule[] = [
   { action: 'read', resource: '*', effect: 'allow' },
   { action: 'glob', resource: '*', effect: 'allow' },
   { action: 'grep', resource: '*', effect: 'allow' },
-  { action: 'edit', resource: '*', effect: 'allow' },
+  { action: 'edit', resource: 'apps/*/src/**', effect: 'allow' },
   { action: 'shell', resource: '*', effect: 'ask' },
 ];
 

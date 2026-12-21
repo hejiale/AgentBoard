@@ -11,6 +11,8 @@ from agentboard.schemas import (
     AgentGeneratePayload,
     AgentPayload,
     AgentPreview,
+    RouteEvaluatePayload,
+    RouteFixturesPayload,
     RoutePreviewPayload,
 )
 from agentboard.services.generation_jobs import GenerationJobStore
@@ -122,6 +124,32 @@ def recent_routes(
 ) -> dict[str, Any]:
     items, warning = opencode.recent_agent_routes(limit)
     return {"routes": items, "count": len(items), "warning": warning}
+
+
+@router.get("/routes/fixtures")
+def route_fixtures(
+    opencode: OpenCodeService = Depends(get_opencode),
+) -> dict[str, Any]:
+    return opencode.route_fixtures()
+
+
+@router.put("/routes/fixtures")
+def save_route_fixtures(
+    payload: RouteFixturesPayload,
+    opencode: OpenCodeService = Depends(get_opencode),
+) -> dict[str, Any]:
+    return opencode.save_route_fixtures(payload.model_dump()["fixtures"])
+
+
+@router.post("/routes/evaluate")
+def evaluate_routes(
+    payload: RouteEvaluatePayload | None = None,
+    opencode: OpenCodeService = Depends(get_opencode),
+) -> dict[str, Any]:
+    data = payload.model_dump() if payload else {}
+    return opencode.evaluate_agent_routes(
+        data.get("fixtures"), data.get("projectId")
+    )
 
 
 @router.get("/{agent_id:path}")

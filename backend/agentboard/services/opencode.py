@@ -20,14 +20,21 @@ from agentboard.services.agent_profiles import (
     build_route_table,
     default_profile,
     delete_profile,
+    ensure_route_fixtures,
+    evaluate_route_table,
     normalize_profile,
+    normalize_route_fixtures,
+    permission_boundary_errors,
     profile_path,
     prompt_warnings,
     read_profile,
+    read_route_fixtures,
     read_route_log_with_warning,
+    route_fixtures_path,
     route_preview,
     validate_profile,
     write_profile,
+    write_route_fixtures,
     write_route_table,
 )
 from agentboard.services.agent_skills import (
@@ -1570,7 +1577,61 @@ class OpenCodeService:
     def rebuild_agent_routes(self) -> dict[str, Any]:
         routes = build_route_table(self._route_agent_items())
         target = write_route_table(self.settings.home, routes)
-        return {"ok": True, "path": str(target), "count": len(routes)}
+        fixtures_path = ensure_route_fixtures(self.settings.home)
+        return {
+            "ok": True,
+            "path": str(target),
+            "count": len(routes),
+            "fixturesPath": str(fixtures_path),
+        }
+
+    def route_fixtures(self) -> dict[str, Any]:
+        fixtures, source, path = read_route_fixtures(self.settings.home)
+        return {
+            "fixtures": fixtures,
+            "count": len(fixtures),
+            "source": source,
+            "path": path,
+        }
+
+    def save_route_fixtures(self, fixtures: Any) -> dict[str, Any]:
+        target = write_route_fixtures(self.settings.home, fixtures)
+        normalized = normalize_route_fixtures(fixtures)
+        return {
+            "ok": True,
+            "path": str(target),
+            "count": len(normalized),
+            "fixtures": normalized,
+        }
+
+    def evaluate_agent_routes(
+        self,
+        fixtures: Any = None,
+        project_id: str | None = None,
+    ) -> dict[str, Any]:
+        normalized = normalize_route_fixtures(fixtures)
+        source = "request"
+        path = str(route_fixtures_path(self.settings.home))
+        if not normalized:
+            normalized, source, path = read_route_fixtures(self.settings.home)
+            if source == "default":
+                write_route_fixtures(self.settings.home, normalized)
+                source = "file"
+        routes = build_route_table(self._route_agent_items())
+        result = evaluate_route_table(
+            normalized,
+            routes,
+            self._available_agent_ids(project_id),
+        )
+        result.update(
+            {
+                "fixturesSource": source,
+                "fixturesPath": path,
+                "routes": [item.get("agent") for item in routes],
+                "generatedAt": datetime.now().isoformat(timespec="seconds"),
+            }
+        )
+        return result
 
     def _rebuild_routes_best_effort(self) -> None:
         try:
@@ -1649,6 +1710,7 @@ class OpenCodeService:
             "path": str(target),
             "exists": existing,
             "warnings": warnings,
+            "errors": permission_boundary_errors(meta["permissions"]),
             "skills": skills,
             "profile": profile,
         }
@@ -1751,6 +1813,11 @@ class OpenCodeService:
                         "该 Agent ID 当前被活动项目的项目级备份占用，请切换项目或换一个 ID。"
                     )
         preview = self.preview_agent(payload)
+        if preview.get("errors"):
+            raise ValueError(
+                "高风险权限规则被拦截，请先调整权限后再保存：\n"
+                + "\n".join(str(item) for item in preview["errors"])
+            )
         target.parent.mkdir(parents=True, exist_ok=True)
 
         owned_key = self._owned_key(scope, agent_id, project_id)

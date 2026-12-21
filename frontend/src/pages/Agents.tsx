@@ -18,16 +18,20 @@ import {
   ApartmentOutlined,
   DeleteOutlined,
   EditOutlined,
+  ExperimentOutlined,
   HistoryOutlined,
   PlusOutlined,
   ReloadOutlined,
+  SafetyCertificateOutlined,
   SearchOutlined,
 } from '@ant-design/icons';
 import { api, postJson } from '../api';
 import type {
+  AgentRouteEvaluation,
   AgentRoutePreview,
   AgentRouteRecord,
   AgentSummary,
+  GuardrailCatalog,
   SaveResult,
   Scope,
 } from '../types';
@@ -67,6 +71,12 @@ export default function Agents({ session, createSignal }: Props) {
   const [recentLoading, setRecentLoading] = useState(false);
   const [recentRoutes, setRecentRoutes] = useState<AgentRouteRecord[]>([]);
   const [recentWarning, setRecentWarning] = useState('');
+  const [evalOpen, setEvalOpen] = useState(false);
+  const [evalLoading, setEvalLoading] = useState(false);
+  const [evalResult, setEvalResult] = useState<AgentRouteEvaluation | null>(null);
+  const [guardOpen, setGuardOpen] = useState(false);
+  const [guardLoading, setGuardLoading] = useState(false);
+  const [guardrails, setGuardrails] = useState<GuardrailCatalog | null>(null);
 
   const projects = session.projects ?? [];
   const activeProjectId = session.activeProjectId;
@@ -335,6 +345,36 @@ export default function Agents({ session, createSignal }: Props) {
     }
   };
 
+  const runRouteEvaluation = async () => {
+    setEvalLoading(true);
+    try {
+      const result = await postJson<AgentRouteEvaluation>('/agents/routes/evaluate', {
+        projectId: activeProjectId || null,
+      });
+      setEvalResult(result);
+    } catch (err) {
+      message.error((err as Error).message);
+    } finally {
+      setEvalLoading(false);
+    }
+  };
+
+  const loadGuardrails = async () => {
+    setGuardLoading(true);
+    try {
+      const params = new URLSearchParams();
+      if (activeProjectId) params.set('projectId', activeProjectId);
+      const result = await api<GuardrailCatalog>(
+        `/guardrails${params.toString() ? `?${params.toString()}` : ''}`,
+      );
+      setGuardrails(result);
+    } catch (err) {
+      message.error((err as Error).message);
+    } finally {
+      setGuardLoading(false);
+    }
+  };
+
   const runRoutePreview = async () => {
     const text = routeText.trim();
     if (!text) {
@@ -384,6 +424,24 @@ export default function Agents({ session, createSignal }: Props) {
               }}
             >
               路由预览
+            </Button>
+            <Button
+              icon={<ExperimentOutlined />}
+              onClick={() => {
+                setEvalOpen(true);
+                void runRouteEvaluation();
+              }}
+            >
+              路由评测
+            </Button>
+            <Button
+              icon={<SafetyCertificateOutlined />}
+              onClick={() => {
+                setGuardOpen(true);
+                void loadGuardrails();
+              }}
+            >
+              护栏目录
             </Button>
             <Button icon={<ReloadOutlined />} onClick={load}>
               刷新
@@ -578,6 +636,144 @@ export default function Agents({ session, createSignal }: Props) {
               />
             )}
           </div>
+        )}
+      </Modal>
+
+      <Modal
+        open={evalOpen}
+        title="路由评测"
+        width={920}
+        onCancel={() => setEvalOpen(false)}
+        footer={
+          <Space>
+            <Button loading={evalLoading} onClick={runRouteEvaluation}>
+              重新评测
+            </Button>
+            <Button type="primary" onClick={() => setEvalOpen(false)}>
+              关闭
+            </Button>
+          </Space>
+        }
+      >
+        <div className="mb-3 text-[11px] text-muted">
+          用 agent-routes.fixtures.json 中的样例回归当前路由表；准确率低于 95% 时先调整 triggers 或 routePriority。
+        </div>
+        {evalResult && (
+          <>
+            <Alert
+              type={evalResult.failed === 0 ? 'success' : 'warning'}
+              showIcon
+              className="mb-3"
+              message={`通过 ${evalResult.passed} / ${evalResult.total} · 准确率 ${(evalResult.accuracy * 100).toFixed(1)}%`}
+              description={`样例来源：${evalResult.fixturesSource} · 路由顺序：${evalResult.routes.join(' → ') || '无'}`}
+            />
+            <Table
+              rowKey={(record, index) => `${record.text}:${index ?? 0}`}
+              size="small"
+              pagination={{ pageSize: 10, hideOnSinglePage: true }}
+              dataSource={[...evalResult.cases].sort(
+                (left, right) => Number(left.passed) - Number(right.passed),
+              )}
+              columns={[
+                {
+                  title: '样例',
+                  dataIndex: 'text',
+                  ellipsis: true,
+                },
+                {
+                  title: '期望',
+                  dataIndex: 'expected',
+                  width: 130,
+                },
+                {
+                  title: '实际',
+                  dataIndex: 'actual',
+                  width: 130,
+                },
+                {
+                  title: '结果',
+                  dataIndex: 'passed',
+                  width: 90,
+                  render: (passed: boolean) => (
+                    <Tag color={passed ? 'green' : 'red'}>{passed ? '通过' : '失败'}</Tag>
+                  ),
+                },
+              ]}
+            />
+          </>
+        )}
+      </Modal>
+
+      <Modal
+        open={guardOpen}
+        title="护栏目录"
+        width={920}
+        onCancel={() => setGuardOpen(false)}
+        footer={
+          <Space>
+            <Button loading={guardLoading} onClick={loadGuardrails}>
+              刷新
+            </Button>
+            <Button type="primary" onClick={() => setGuardOpen(false)}>
+              关闭
+            </Button>
+          </Space>
+        }
+      >
+        <div className="mb-3 text-[11px] text-muted">
+          可静态判断的硬规则已经迁到 ESLint agent-guard；组件复用、主题与例外通道等判断型规则仍留在 Skill 审查。
+        </div>
+        {guardrails && (
+          <>
+            <Alert
+              type={guardrails.verified ? 'success' : 'warning'}
+              showIcon
+              className="mb-3"
+              message={
+                guardrails.verified
+                  ? `已接入 agent-guard 的应用：${guardrails.enabledApps.join('、')}（解析到 ${guardrails.count} 条规则）`
+                  : guardrails.enabledApps.length
+                    ? `应用已引用 agent-guard，但未从规则源解析到规则（${guardrails.count} 条）`
+                    : guardrails.sourceExists
+                      ? '当前项目还没有应用接入 agent-guard'
+                      : '未找到 agent-guard 规则源，无法确认护栏是否生效'
+              }
+              description={`规则源：${guardrails.source}（${guardrails.sourceExists ? '存在' : '未找到'}${guardrails.sourceHash ? ` · ${guardrails.sourceHash}` : ''}）`}
+            />
+            <Table
+              rowKey={(record) => record.id}
+              size="small"
+              pagination={false}
+              dataSource={guardrails.rules}
+              columns={[
+                {
+                  title: '规则',
+                  dataIndex: 'id',
+                  width: 100,
+                  render: (value: string) => <span className="ab-code">{value}</span>,
+                },
+                {
+                  title: '约束',
+                  dataIndex: 'title',
+                },
+                {
+                  title: 'Skill',
+                  dataIndex: 'skill',
+                  width: 140,
+                },
+                {
+                  title: '状态',
+                  dataIndex: 'enforced',
+                  width: 90,
+                  render: (enforced: boolean) => (
+                    <Tag color={enforced ? 'green' : 'default'}>
+                      {enforced ? '已生效' : '未启用'}
+                    </Tag>
+                  ),
+                },
+              ]}
+            />
+          </>
         )}
       </Modal>
 

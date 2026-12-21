@@ -62,6 +62,7 @@ class AgentProfile(BaseModel):
     denyPaths: list[str] = Field(default_factory=list)
     owner: str = ""
     version: str = "1.0.0"
+    routePriority: int = 0
 
 
 class AgentPayload(BaseModel):
@@ -110,6 +111,20 @@ class AgentPreview(AgentPayload):
 class RoutePreviewPayload(BaseModel):
     text: str = Field(min_length=1, max_length=5000)
     projectId: str | None = None
+
+
+class RouteFixture(BaseModel):
+    text: str = Field(min_length=1, max_length=5000)
+    expected: str = Field(min_length=1, max_length=200)
+
+
+class RouteFixturesPayload(BaseModel):
+    fixtures: list[RouteFixture] = Field(min_length=1, max_length=500)
+
+
+class RouteEvaluatePayload(BaseModel):
+    fixtures: list[RouteFixture] | None = Field(default=None, max_length=500)
+    projectId: str | None = Field(default=None, max_length=80)
 
 
 class SkillPayload(BaseModel):

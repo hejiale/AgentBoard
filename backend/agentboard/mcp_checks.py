@@ -10,6 +10,7 @@ from mcp.server.mcpserver import MCPServer
 
 from agentboard.config import Settings
 from agentboard.services.checks import CheckService
+from agentboard.services.guardrails import catalog as guardrail_catalog
 
 log = logging.getLogger("agentboard.mcp_checks")
 _service: CheckService | None = None
@@ -37,13 +38,20 @@ def build_server() -> MCPServer:
     def checks_list(projectId: str | None = None) -> dict[str, Any]:
         return _checks().inspect(projectId)
 
-    @server.tool(description="执行一个 package.json 脚本并返回退出码与日志。")
+    @server.tool(description="执行一个 package.json 脚本并返回退出码与日志，附带 checkRunId 与结构化 failures。")
     def checks_run(
         preset: str,
         projectId: str | None = None,
         timeoutSeconds: int = 180,
     ) -> dict[str, Any]:
         return _checks().run(preset, projectId, timeoutSeconds)
+
+    @server.tool(description="查看项目已生效的 ESLint 护栏规则目录（api-conventions / style-guard）。")
+    def checks_guardrails(
+        projectId: str | None = None,
+    ) -> dict[str, Any]:
+        service = _checks()
+        return guardrail_catalog(service.settings, projectId)
 
     return server
 

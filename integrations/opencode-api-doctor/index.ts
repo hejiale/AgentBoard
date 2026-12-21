@@ -1,67 +1,32 @@
 import { Plugin } from "@opencode/plugin"
-import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
-import { existsSync, readFileSync } from "node:fs"
-import { appendFile, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { dirname, join, resolve } from "node:path"
-import { promisify } from "node:util"
+import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
+import {
+  agentboardPaths,
+  appendLog,
+  classifyImage,
+  cleanupMaterializedImage,
+  createRouteStore,
+  imageFile,
+  materializeImage,
+  resolveRepoRoot,
+  runAgentboardCli,
+  type PromptFile,
+} from "../opencode-shared/runtime.mjs"
 
-const execFileAsync = promisify(execFile)
 const PLUGIN_DIR = dirname(fileURLToPath(import.meta.url))
-const REPO_ROOT = process.env.AGENTBOARD_ROOT
-  ? resolve(process.env.AGENTBOARD_ROOT)
-  : resolve(PLUGIN_DIR, "..", "..")
-
-function resolvePython(): string {
-  const candidates = [
-    process.env.AGENTBOARD_PYTHON,
-    join(REPO_ROOT, "backend", ".venv", "Scripts", "python.exe"),
-    join(REPO_ROOT, "backend", ".venv", "bin", "python"),
-  ].filter((item): item is string => Boolean(item))
-  return candidates.find((item) => existsSync(item)) ?? "python"
-}
-
-function resolveHome(): string {
-  if (process.env.AGENTBOARD_HOME) return process.env.AGENTBOARD_HOME
-  const base = process.env.LOCALAPPDATA || process.env.APPDATA
-  if (base) {
-    const launcher = join(base, "AgentBoard", "launcher.json")
-    if (existsSync(launcher)) {
-      try {
-        const data = JSON.parse(readFileSync(launcher, "utf8")) as { home?: string }
-        if (data.home) return data.home
-      } catch {
-        // fall through to defaults
-      }
-    }
-  }
-  const preferred = "D:\\AgentBoardData"
-  if (existsSync(preferred)) return preferred
-  if (base) return join(base, "AgentBoard")
-  return join(process.env.USERPROFILE || process.env.HOME || ".", ".agentboard")
-}
-
-const PYTHON = resolvePython()
-const CLI = join(REPO_ROOT, "AgentBoardCLI.exe")
-const HOME = resolveHome()
-const LOG = join(HOME, "logs", "opencode-api-doctor.log")
+const REPO_ROOT = resolveRepoRoot(PLUGIN_DIR, process.env)
+const PATHS = agentboardPaths(process.env)
+const HOME = PATHS.home
+const LOG = PATHS.apiDoctorLog
 const MIN_FINAL_CHARS = 80
 const MAX_FINAL_CHARS = 40_000
+const ROUTE_FILE = PATHS.routeFile
+const IMAGE_TMP_PREFIX = "agentboard-ocr-"
 
-const API_TEXT =
-  /(?:^|\n)\s*curl\b|Request\s+URL\s*:|Status\s+Code\s*:|--data-raw|--data-binary|接口[^\n]{0,20}(?:报错|失败|异常|超时)|(?:GET|POST|PUT|PATCH|DELETE)\s+\/\S+[^\n]{0,40}(?:4\d\d|5\d\d|报错|失败|异常|超时)/i
-
-// 明确的接口错误信号：出现这些词时，即使同时提到 UI，也优先走 api-doctor。
-const API_ERROR_TEXT =
-  /(报错|错误|异常|失败|超时|状态码|\b(?:4\d\d|5\d\d)\b|request\s+url|status\s+code|curl|--data-raw|接口[^\n]{0,20}(?:报错|失败|异常|超时))/i
-
-// UI 设计 / UI 走查 / UI bug 的信号：没有接口错误信号时，不进入 api-doctor。
-const UI_TEXT =
-  /(UI\s*图|UI\s*稿|UI\s*设计|界面设计|页面设计|设计稿|设计图|界面图|页面截图|UI\s*截图|原型图|高保真|视觉还原|figma|mockup|design\s*spec|还原\s*(?:页面|UI|界面)|实现\s*(?:一下|一个)?\s*(?:页面|UI|界面)|画\s*(?:一下|一个)?\s*(?:页面|UI|界面)|做\s*(?:一下|一个)?\s*(?:页面|UI|界面)|新建\s*(?:一个)?页面|改造\s*(?:页面|UI)|修改\s*(?:页面|UI)|改\s*(?:一下)?\s*(?:页面|UI)|优化\s*(?:页面|UI|样式|布局)|调整\s*(?:页面|UI|样式|布局)|页面\s*(?:UI|样式|布局)|菜单|按钮|弹窗|抽屉|下拉|表单|布局|样式|间距|对齐|颜色|图标|字体|交互|点击|展开|收起|无法点击|没反应|不生效|遮挡|错位|换行|滚动|hover|focus|disabled|白屏|卡死)/i
-
-type PromptFile = { uri?: string; name?: string; description?: string }
 type PendingSession = {
   directory: string
   runId?: string
@@ -70,60 +35,36 @@ type PendingSession = {
 }
 
 async function log(message: string): Promise<void> {
-  try {
-    await appendFile(LOG, `${new Date().toISOString()} ${message}\n`, "utf8")
-  } catch {
-    // plugin logging must never break a prompt
-  }
+  await appendLog(LOG, message)
 }
 
-function isApiLike(text: string): boolean {
-  return API_TEXT.test(text)
-}
+const routeStore = createRouteStore({ routeFile: ROUTE_FILE, log })
 
-function imageFile(files: PromptFile[]): PromptFile | undefined {
-  return files.find((file) => {
-    const name = `${file.name ?? ""} ${file.uri ?? ""}`.toLowerCase()
-    return (
-      name.includes("image/") ||
-      /\.(png|jpe?g|webp|gif)(\?|$)/.test(name) ||
-      name.startsWith("data:image/")
-    )
-  })
-}
-
-async function materializeImage(file: PromptFile): Promise<string | undefined> {
-  const uri = file.uri ?? ""
-  if (uri.startsWith("file://")) {
-    try {
-      return fileURLToPath(uri)
-    } catch {
-      return undefined
-    }
-  }
-  if (uri.startsWith("data:image/")) {
-    const comma = uri.indexOf(",")
-    if (comma < 0) return undefined
-    const meta = uri.slice(0, comma)
-    const data = uri.slice(comma + 1)
-    const ext = meta.includes("jpeg") ? "jpg" : meta.includes("webp") ? "webp" : "png"
-    const folder = await mkdtemp(join(tmpdir(), "agentboard-ocr-"))
-    const path = join(folder, `prompt.${ext}`)
-    await writeFile(path, Buffer.from(data, "base64"))
-    return path
-  }
-  return undefined
+async function routeAgentForText(text: string): Promise<string | undefined> {
+  return routeStore.routeAgentForText(text)
 }
 
 async function runAgentboard(args: string[], cwd: string, timeout: number, maxBuffer: number) {
-  const command = existsSync(CLI) ? CLI : PYTHON
-  const commandArgs = existsSync(CLI) ? args : ["-m", "agentboard", ...args]
-  return execFileAsync(command, commandArgs, {
+  return runAgentboardCli(args, {
     cwd,
-    env: { ...process.env, AGENTBOARD_HOME: HOME },
-    windowsHide: true,
     timeout,
     maxBuffer,
+    home: HOME,
+    repoRoot: REPO_ROOT,
+    env: process.env,
+  })
+}
+
+async function classifyImageForRouting(
+  imagePath: string,
+  cwd: string,
+): Promise<{ kind?: string; reason?: string } | undefined> {
+  return classifyImage(imagePath, {
+    cwd,
+    home: HOME,
+    repoRoot: REPO_ROOT,
+    env: process.env,
+    log,
   })
 }
 
@@ -260,6 +201,7 @@ async function saveFinalNote(input: {
     titleOf(markdown),
     "--author",
     "api-doctor",
+    "--with-evidence",
     "--json",
   ]
   if (input.runId) args.push("--run-id", input.runId)
@@ -368,26 +310,52 @@ export default Plugin.define({
     }
 
     await ctx.session.hook("prompt", async (event: any) => {
+      let imagePath: string | undefined
       try {
         const text = String(event?.prompt?.text ?? "")
         const files: PromptFile[] = Array.isArray(event?.prompt?.files) ? event.prompt.files : []
         const image = imageFile(files)
+        const textRoute = await routeAgentForText(text)
 
-        // UI 设计图 / UI bug 截图交给 agent-router 的 bw-ui 路由；
-        // 只有同时存在明确的接口错误信号时，才让 api-doctor 介入。
-        if (UI_TEXT.test(text) && !API_ERROR_TEXT.test(text)) {
-          await log(`skip api-doctor: UI work text=${text.slice(0, 120)}`)
-          return
+        if (!image && !text.trim()) return
+
+        let imageKind: string | undefined
+        if (image) {
+          imagePath = await materializeImage(image, { prefix: IMAGE_TMP_PREFIX })
+          if (!imagePath) {
+            await log("image attachment had no readable uri")
+            return
+          }
+          const classification = await classifyImageForRouting(
+            imagePath,
+            String(ctx.location.directory),
+          )
+          imageKind = classification?.kind
+          await log(
+            `image classified kind=${imageKind ?? "unknown"} reason=${classification?.reason ?? ""}`,
+          )
         }
 
-        if (!image && !isApiLike(text)) return
-
-        const imagePath = image ? await materializeImage(image) : undefined
-        if (image && !imagePath) {
-          await log("image attachment had no readable uri")
-          return
+        // 路由规则只在 AgentBoard 的 Agent Profile 中维护；插件读取
+        // agent-routes.json 判断是否属于 api-doctor，不再内置重复正则。
+        if (textRoute !== "api-doctor") {
+          if (!image) {
+            await log(`skip api-doctor: route=${textRoute ?? "none"} text=${text.slice(0, 120)}`)
+            return
+          }
+          if (imageKind === "ui") {
+            await log(`skip api-doctor: UI image kind=${imageKind} route=${textRoute ?? "none"}`)
+            return
+          }
+          if (imageKind !== "api_error") {
+            await log(`skip api-doctor: non-API image kind=${imageKind ?? "unknown"}`)
+            return
+          }
         }
-        await log(`hook triggered image=${imagePath ?? "no"} text=${text.slice(0, 120)}`)
+
+        await log(
+          `hook triggered image=${imagePath ?? "no"} imageKind=${imageKind ?? "-"} route=${textRoute ?? "none"} text=${text.slice(0, 120)}`,
+        )
         const result = await diagnose({
           imagePath,
           text,
@@ -421,6 +389,8 @@ export default Plugin.define({
         }
       } catch (error) {
         await log(`prompt hook failed: ${String(error)}`)
+      } finally {
+        await cleanupMaterializedImage(imagePath, { prefix: IMAGE_TMP_PREFIX })
       }
     })
 

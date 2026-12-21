@@ -179,11 +179,14 @@ opencode mcp add ab-kb --global `
 opencode mcp list   # 应看到 ab-kb connected
 ```
 
-包装器在 `scripts\agentboard-*-mcp.cmd`。自动触发插件在 `D:\AgentBoard\integrations\opencode-api-doctor\`，加入全局配置：
+包装器在 `scripts\agentboard-*-mcp.cmd`。自动触发插件在 `D:\AgentBoard\integrations\opencode-api-doctor\`，加入全局配置；插件依赖同级的 `integrations\opencode-shared\`，不要只拷贝单个插件目录：
 
 ```jsonc
 {
-  "plugins": ["D:\\AgentBoard\\integrations\\opencode-api-doctor"]
+  "plugins": [
+    "D:\\AgentBoard\\integrations\\opencode-api-doctor",
+    "D:\\AgentBoard\\integrations\\opencode-agent-router"
+  ]
 }
 ```
 
@@ -517,7 +520,7 @@ Skills → 从远程导入 → 填 GitHub 目录 / 原始 SKILL.md / zip / tar.g
 | 同步 | `#/sync`（入口隐藏） | 扫描差异后，把项目内 Agent / Skill / Command 单向导入 AgentBoard | `migrations/<timestamp>/` |
 | Agents | 侧边栏 | 新建 / 编辑 / 删除 Agent，关联 Skill，校验，路由预览 / 最近路由 | `agents/*.md` 或项目副本；`*.agentboard.json` |
 | Skills | 侧边栏 | 新建 / AI 生成 / 远程导入 / 编辑 / 删除 / 修复读取异常 | `skills/*/SKILL.md` 或项目副本 |
-| Prompts | 侧边栏 | 片段与 OpenCode 命令、变量、版本历史 | `commands/*.md` 或项目副本 |
+| Prompts | `#/prompts`（入口隐藏） | 片段与 OpenCode 命令、变量、版本历史；与 Skills / Agents 重叠，暂不常驻侧栏 | `commands/*.md` 或项目副本 |
 | 调试台 | 侧边栏「验证」 | 自动登录、同源巡检、接口报错截图、保存为测试用例 | `logs/browser-lab/<scanId>/`、项目 `.agentboard/browser-lab/` |
 | 测试用例 | 侧边栏「验证」 | 新建、标签筛选、AI 细化、立即执行 / 批量执行、执行记录 | SQLite + `tests/<runId>/` |
 | 知识库 | 侧边栏 | 同步 / 重建索引、检索、错误签名、接口索引、排查记录 | `agentboard.db` |

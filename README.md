@@ -66,12 +66,12 @@ dist-client\AgentBoard\AgentBoardCLI.exe   # CLI / MCP stdio 控制台
 | 项目 | 已实现 | 多项目增删改、当前项目、切换后自动 reload |
 | 同步 | 已实现（入口隐藏） | 扫描项目内 Agent / Skill / Command，备份后导入 AgentBoard 项目副本；`#/sync` 可访问 |
 | Agents | 已实现 | 全局 / 项目级、Profile、权限、模型、Skill 关联、预览与校验 |
-| Agent 路由 | 已实现 | `agent-router` 按 Profile 规则切换 Agent；路由表自动生成到 `AgentBoardData/agent-routes.json` |
+| Agent 路由 | 已实现 | `agent-router` 按 Profile 规则 + `routePriority` 切换 Agent；规则单源生成到 `agent-routes.json`；支持图片 OCR 分类路由、路由评测样例与护栏目录入口 |
 | Skills | 已实现 | 新建、AI 生成、远程导入、编辑、删除、中文描述、异常检测与修复 |
-| Prompts | 已实现 | 提示词片段、OpenCode 命令、变量、版本历史、命令目录写入 |
+| Prompts | 已实现（入口隐藏） | 提示词片段、OpenCode 命令、变量、版本历史、命令目录写入；与 Skills / Agents 重叠，侧栏入口暂时隐藏，`#/prompts` 可访问 |
 | 调试台 | 已实现 | Edge CDP、自动登录、同源页面巡检、接口报错截图 |
 | 测试用例 | 已实现 | 步骤 DSL、AI 细化、批量执行、执行记录与截图 |
-| 知识库 | 已实现 | 执行经验、错误签名、备注、FTS5 检索、接口索引 |
+| 知识库 | 已实现 | 执行经验、错误签名、备注、FTS5 检索、接口索引；`check_runs` 与 Evidence Bundle（check / test / route / 备注） |
 | 历史 | 已实现 | Agent / Skill / Command / 同步导入 / 删除 Skill 的备份与回滚 |
 | 环境体检 | 已实现 | OpenCode、配置目录、项目目录、Node / pnpm、Playwright、MCP |
 | 市场 / Packs | 规划 | 暂未实现 |
@@ -151,6 +151,8 @@ V2 字段约定：使用 `agents` / `commands` / `mcp.servers`；Agent 使用 `p
 
 ### Prompts（片段与命令）
 
+> 侧边栏入口暂时隐藏，直接访问 `http://127.0.0.1:8787/#/prompts` 仍可使用；后端接口与既有数据保留，后续可合并进 Skills 或按需恢复入口。
+
 - 两类 Prompt：`snippet` 支持 `{{variable}}`；`command` 对应 `/command-id`；
 - 命令 frontmatter 支持 `description / agent / model / subagent`，正文可用 `$ARGUMENTS`；
 - 自动提取变量、估算 tokens、保存版本历史并支持恢复；
@@ -223,7 +225,7 @@ screenshot
 5. 保存排查记录并把预检结果注入当前 prompt；
 6. 由 `agent-router` 决定是否切到 `api-doctor`。
 
-插件位置：`D:\AgentBoard\integrations\opencode-api-doctor\`；日志：`D:\AgentBoardData\logs\opencode-api-doctor.log`。自动保存未触发时，可在 OpenCode 里执行 `/ab-save`。
+插件位置：`D:\AgentBoard\integrations\opencode-api-doctor\`；两个插件共享 `integrations\opencode-shared\runtime.mjs`（数据目录解析、路由匹配、CLI 调用，更新插件时不要漏掉该目录）；日志：`D:\AgentBoardData\logs\opencode-api-doctor.log`。自动保存未触发时，可在 OpenCode 里执行 `/ab-save`。
 
 ---
 
@@ -233,10 +235,10 @@ screenshot
 
 | 服务 | 工具 | 副作用 |
 |---|---|---|
-| `ab-kb` | `kb_search` / `kb_read` / `kb_outline` / `kb_sources` / `kb_run` / `kb_api_lookup` / `kb_similar_failures` / `kb_known_fix` / `kb_ocr_screenshot` / `kb_ocr_text` / `kb_save_note` | 仅 `kb_save_note` 写入排查记录 |
+| `ab-kb` | `kb_search` / `kb_read` / `kb_outline` / `kb_sources` / `kb_run` / `kb_api_lookup` / `kb_similar_failures` / `kb_known_fix` / `kb_evidence_bundle` / `kb_ocr_screenshot` / `kb_ocr_text` / `kb_save_note` | 仅 `kb_save_note` 写入排查记录 |
 | `ab-test` | `test_list_cases` / `test_get_case` / `test_list_runs` / `test_get_run` / `test_latest_run` / `test_start_run` / `test_wait_run` / `test_stop_run` | 启动真实 Edge、执行用例 |
 | `ab-impact` | `impact_api` / `impact_page` / `impact_service` / `impact_test` / `impact_run` / `impact_search` | 只读 |
-| `ab-checks` | `checks_list` / `checks_run` | 执行 `package.json` 中已有脚本 |
+| `ab-checks` | `checks_list` / `checks_run` / `checks_guardrails` | 执行 `package.json` 中已有脚本；`checks_run` 返回 `checkRunId` 与结构化 `failures` |
 | `ab-browser` | `browser_status` / `browser_open` / `browser_snapshot` / `browser_events` / `browser_close` | 打开共享 Edge、截图 |
 
 安装方式：环境体检 → OpenCode 集成 → 安装缺失 MCP（安装前备份配置，已存在的服务跳过）。手动安装示例：
@@ -248,7 +250,9 @@ opencode mcp add ab-kb --global `
 opencode mcp list
 ```
 
-`ab-checks` 只接受 `package.json` 中的脚本名，不接受任意 shell 命令；`checks_run` 默认超时 180 秒、最长 600 秒。
+`ab-checks` 只接受 `package.json` 中的脚本名，不接受任意 shell 命令；`checks_run` 默认超时 180 秒、最长 600 秒。每次执行写入 `check_runs`，可在 `GET /api/checks/runs`、`GET /api/evidence/bundle` 或 `kb_evidence_bundle` 中查看；`api-doctor` 保存最终记录时自动附加最近验证证据（`save-note --with-evidence`）。
+
+Agents 页新增「路由评测」与「护栏目录」：前者用 `AgentBoardData/agent-routes.fixtures.json` 回归 `agent-routes.json` 的准确率（API：`POST /api/agents/routes/evaluate`）；后者展示 `api-conventions` / `style-guard` 迁入 ESLint `agent-guard` 的规则与已接入 app（API：`GET /api/guardrails`）。
 
 ---
 
@@ -310,7 +314,7 @@ node scripts\test-agent-router.mjs
 pnpm --dir frontend build
 ```
 
-当前：**121 个后端用例**、**20 个路由 fixture**，前端 `tsc -b && vite build` 通过。
+当前：**154 个后端用例**、**24 个路由 fixture**，前端 `tsc -b && vite build` 通过。
 
 覆盖范围：Agent / Skill / Command 写入、校验、回滚、项目切换与 overlay；Prompt CRUD、变量、版本恢复；测试用例与执行记录；知识库入库 / 检索 / 错误签名；接口索引；影响面与 checks；OCR；Agent Profile、路由表、路由预览与最近路由；Skills 读取异常检测与修复。
 

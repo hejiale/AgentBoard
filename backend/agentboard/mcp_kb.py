@@ -21,6 +21,7 @@ from agentboard.services.api_diagnose import (
     resolve_project,
 )
 from agentboard.services.api_index import ApiIndexStore
+from agentboard.services.evidence import EvidenceService
 from agentboard.services.knowledge import KnowledgeStore
 from agentboard.services.ocr import OcrUnavailable
 
@@ -29,6 +30,7 @@ log = logging.getLogger("agentboard.mcp_kb")
 _settings: Settings | None = None
 _knowledge: KnowledgeStore | None = None
 _api_index: ApiIndexStore | None = None
+_evidence: EvidenceService | None = None
 
 
 def _stores() -> tuple[Settings, KnowledgeStore, ApiIndexStore]:
@@ -47,6 +49,14 @@ def _project_id(project_id: str | None = None) -> str:
     explicit = project_id or os.environ.get("AGENTBOARD_PROJECT_ID") or None
     project = resolve_project(settings, explicit)
     return str(project["id"])
+
+
+def _evidence_service() -> EvidenceService:
+    global _evidence
+    if _evidence is None:
+        settings, knowledge, _ = _stores()
+        _evidence = EvidenceService(settings, knowledge=knowledge)
+    return _evidence
 
 
 def build_server() -> MCPServer:
@@ -240,6 +250,13 @@ def build_server() -> MCPServer:
             )
         except OcrUnavailable as exc:
             raise ValueError(str(exc)) from exc
+
+    @server.tool(description="读取项目的 Evidence Bundle：check_runs、test_runs、最近路由与排查记录。")
+    def kb_evidence_bundle(
+        projectId: str | None = None,
+        limit: int = 20,
+    ) -> dict[str, Any]:
+        return _evidence_service().bundle(_project_id(projectId), limit)
 
     @server.tool(description="对已知的 OCR 文本 / 接口路径做诊断；无需截图。")
     def kb_ocr_text(

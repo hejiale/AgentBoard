@@ -8,7 +8,6 @@ import {
   FolderOpenOutlined,
   HistoryOutlined,
   MedicineBoxOutlined,
-  MessageOutlined,
   ReloadOutlined,
   RobotOutlined,
   SettingOutlined,
@@ -58,7 +57,6 @@ const NAV_GROUPS: { label: string; items: { key: RouteKey; icon: ReactNode }[] }
       { key: 'projects', icon: <FolderOpenOutlined /> },
       { key: 'agents', icon: <RobotOutlined /> },
       { key: 'skills', icon: <FileTextOutlined /> },
-      { key: 'prompts', icon: <MessageOutlined /> },
     ],
   },
   {

@@ -1,84 +1,216 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-function resolveHome() {
-  if (process.env.AGENTBOARD_HOME) return process.env.AGENTBOARD_HOME;
-  const base = process.env.LOCALAPPDATA || process.env.APPDATA;
-  if (base) {
-    const launcher = join(base, 'AgentBoard', 'launcher.json');
-    if (existsSync(launcher)) {
-      try {
-        const data = JSON.parse(readFileSync(launcher, 'utf8'));
-        if (data.home) return data.home;
-      } catch {
-        // fall through to defaults
-      }
-    }
-  }
-  if (existsSync('D:\\')) return 'D:\\AgentBoardData';
-  if (base) return join(base, 'AgentBoard');
-  return join(homedir(), '.agentboard');
-}
-
-const home = resolveHome();
-const routeFile =
-  process.env.AGENTBOARD_AGENT_ROUTES || join(home, 'agent-routes.json');
-
-const configs = JSON.parse(await readFile(routeFile, 'utf8'));
-const routes = configs.map((config) => {
-  const flags = String(config.flags || 'i').replace(/[gy]/g, '');
-  return {
-    agent: config.agent,
-    match: new RegExp(config.match, flags),
-    blockedBy: config.blockedBy
-      ? new RegExp(config.blockedBy, flags)
-      : undefined,
-  };
-});
-
-const cases = [
-  ['根据导入的UI图和需求文档画页面', 'bw-ui'],
-  ['按这个设计稿还原页面', 'bw-ui'],
-  ['按这个截图实现页面，用 mock 数据', 'bw-ui'],
-  ['左侧菜单无法点击收起', 'bw-ui'],
-  ['按钮点击没反应', 'bw-ui'],
-  ['页面样式错乱', 'bw-ui'],
-  ['弹窗遮挡了按钮', 'bw-ui'],
-  ['首页白屏', 'bw-ui'],
-  ['swagger 生成 api 文件', 'bw-api'],
-  ['根据需求文档生成接口封装', 'bw-api'],
-  ['接口文档', 'bw-api'],
-  ['接口报错 500', 'api-doctor'],
-  ['页面报错，截图如下', 'api-doctor'],
-  ['OCR 截图', 'api-doctor'],
-  ['curl https://example.com/api/users', 'api-doctor'],
-  ['Request URL: /api/users', 'api-doctor'],
-  ['Status Code: 500', 'api-doctor'],
-  ['UI图实现页面，接口报错', 'api-doctor'],
-  ['菜单接口报错', 'api-doctor'],
-  ['整理一下需求文档', 'no-route'],
-];
+const scriptDir = dirname(fileURLToPath(import.meta.url));
+const root = resolve(scriptDir, '..');
+const runtime = await import(
+  pathToFileURL(join(root, 'integrations', 'opencode-shared', 'runtime.mjs')).href
+);
+const {
+  agentboardPaths,
+  compileRoutes,
+  createRouteStore,
+  evaluateRouteTable,
+  matchRoute,
+  resolveHome,
+} = runtime;
 
 let failed = 0;
+let passed = 0;
 
-for (const [text, expected] of cases) {
-  const hit = routes.find(
-    (route) => route.match.test(text) && !route.blockedBy?.test(text),
-  );
-  const actual = hit?.agent || 'no-route';
-  if (actual === expected) {
-    console.log(`PASS  ${actual.padEnd(10)} ${text}`);
+function check(name, condition, detail = '') {
+  if (condition) {
+    passed += 1;
+    console.log(`PASS  ${name}${detail ? `  ${detail}` : ''}`);
   } else {
     failed += 1;
-    console.error(`FAIL  expected ${expected}, got ${actual}: ${text}`);
+    console.error(`FAIL  ${name}${detail ? `  ${detail}` : ''}`);
   }
 }
 
-if (failed > 0) {
-  console.error(`\n${failed} route case(s) failed.`);
-  process.exit(1);
+function testHomeResolution() {
+  const temp = mkdtempSync(join(tmpdir(), 'agentboard-home-test-'));
+  try {
+    const launcherBase = join(temp, 'localappdata');
+    const launcherDir = join(launcherBase, 'AgentBoard');
+    mkdirSync(launcherDir, { recursive: true });
+    const customHome = join(temp, 'custom-home');
+    writeFileSync(join(launcherDir, 'launcher.json'), JSON.stringify({ home: customHome }));
+
+    const env = {
+      LOCALAPPDATA: launcherBase,
+      USERPROFILE: join(temp, 'profile'),
+    };
+
+    // launcher.json must win over D:\AgentBoardData (the original bug).
+    const fromLauncher = resolveHome(env, {
+      isDirectory: () => true,
+      existsSync: (path) => existsSync(path),
+    });
+    check(
+      'home: launcher.json beats D:\\AgentBoardData',
+      fromLauncher.toLowerCase() === resolve(customHome).toLowerCase(),
+      fromLauncher,
+    );
+
+    const explicit = resolveHome(
+      { ...env, AGENTBOARD_HOME: join(temp, 'explicit-home') },
+      { isDirectory: () => true, existsSync: (path) => existsSync(path) },
+    );
+    check(
+      'home: AGENTBOARD_HOME wins over launcher.json',
+      explicit.toLowerCase() === resolve(join(temp, 'explicit-home')).toLowerCase(),
+      explicit,
+    );
+
+    const fromD = resolveHome(
+      { USERPROFILE: join(temp, 'profile'), LOCALAPPDATA: join(temp, 'other-appdata') },
+      { isDirectory: (path) => path === 'D:\\' || path === 'D:/', existsSync: () => false },
+    );
+    check(
+      'home: D:\\AgentBoardData used when no env/launcher',
+      fromD.toLowerCase() === resolve('D:\\AgentBoardData').toLowerCase(),
+      fromD,
+    );
+
+    const fromLocal = resolveHome(
+      { USERPROFILE: join(temp, 'profile'), LOCALAPPDATA: launcherBase },
+      { isDirectory: () => false, existsSync: () => false },
+    );
+    const expectedLocal = resolve(join(launcherBase, 'AgentBoard'));
+    check(
+      'home: LOCALAPPDATA\\AgentBoard fallback',
+      fromLocal.toLowerCase() === expectedLocal.toLowerCase(),
+      fromLocal,
+    );
+
+    const fallback = resolveHome(
+      { USERPROFILE: join(temp, 'profile') },
+      { isDirectory: () => false, existsSync: () => false },
+    );
+    check(
+      'home: .agentboard fallback',
+      fallback.toLowerCase() === resolve(join(temp, 'profile', '.agentboard')).toLowerCase(),
+      fallback,
+    );
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
 }
 
-console.log(`\nAll ${cases.length} route cases passed.`);
+function testSyntheticRouteSemantics() {
+  const routes = compileRoutes([
+    {
+      agent: 'api-doctor',
+      label: 'api',
+      match: '(?:\\b(?:4\\d\\d|5\\d\\d)\\b|接口报错)',
+      flags: 'i',
+    },
+    {
+      agent: 'bw-ui',
+      label: 'ui',
+      match: '(?:UI\\s*图|页面)',
+      flags: 'i',
+      blockedBy: '接口报错|\\b(?:4\\d\\d|5\\d\\d)\\b',
+    },
+  ]);
+
+  // JavaScript RegExp treats CJK as non-word characters, so \b matches
+  // between "报" and "500"; Python must agree via re.ASCII.
+  check('route semantics: \\b matches CJK boundary', matchRoute(routes, '报500')?.agent === 'api-doctor');
+  check(
+    'route semantics: blockedBy prefers api-doctor',
+    matchRoute(routes, 'UI 图实现页面，接口报错')?.agent === 'api-doctor',
+  );
+  check('route semantics: UI route still matches', matchRoute(routes, '按 UI 图实现页面')?.agent === 'bw-ui');
+  check('route semantics: no-route stays empty', matchRoute(routes, '整理需求文档') === undefined);
+}
+
+function testProductionWiring() {
+  const pluginFiles = [
+    join(root, 'integrations', 'opencode-agent-router', 'index.ts'),
+    join(root, 'integrations', 'opencode-api-doctor', 'index.ts'),
+  ];
+  for (const file of pluginFiles) {
+    const source = readFileSync(file, 'utf8');
+    const name = file.replace(`${root}\\`, '').replace(`${root}/`, '');
+    check(`${name} imports shared runtime`, source.includes('"../opencode-shared/runtime.mjs"'));
+    check(
+      `${name} has no duplicated home/route helpers`,
+      !source.includes('function resolveHome') &&
+        !source.includes('function compileRoutes') &&
+        !source.includes('function materializeImage'),
+    );
+  }
+}
+
+async function testRouteFixtures() {
+  const paths = agentboardPaths();
+  let configs;
+  try {
+    configs = JSON.parse(readFileSync(paths.routeFile, 'utf8'));
+  } catch (error) {
+    check('route file readable', false, `${paths.routeFile}: ${String(error)}`);
+    return;
+  }
+  let rawFixtures;
+  try {
+    rawFixtures = JSON.parse(readFileSync(paths.routeFixturesFile, 'utf8'));
+  } catch (error) {
+    check('route fixtures readable', false, `${paths.routeFixturesFile}: ${String(error)}`);
+    return;
+  }
+  const routes = compileRoutes(configs);
+  const fixtures = (Array.isArray(rawFixtures) ? rawFixtures : rawFixtures.fixtures || [])
+    .map((item) =>
+      Array.isArray(item)
+        ? { text: String(item[0] || ''), expected: String(item[1] || 'no-route') }
+        : { text: String(item?.text || ''), expected: String(item?.expected || 'no-route') },
+    )
+    .filter((item) => item.text);
+  if (fixtures.length === 0) {
+    check('route fixtures non-empty', false, paths.routeFixturesFile);
+    return;
+  }
+  for (const result of evaluateRouteTable(routes, fixtures)) {
+    check(
+      `${result.actual.padEnd(10)} ${result.text}`,
+      result.passed,
+      result.passed ? '' : `expected ${result.expected}, got ${result.actual}`,
+    );
+  }
+
+  // Exercise the shared hot-reload store against a temp route table.
+  const temp = mkdtempSync(join(tmpdir(), 'agentboard-route-store-'));
+  try {
+    const routeFile = join(temp, 'agent-routes.json');
+    writeFileSync(
+      routeFile,
+      JSON.stringify([{ agent: 'first', match: 'alpha', flags: 'i' }]),
+      'utf8',
+    );
+    const store = createRouteStore({ routeFile });
+    check('route store: initial match', (await store.routeAgentForText('alpha')) === 'first');
+    writeFileSync(
+      routeFile,
+      JSON.stringify([{ agent: 'second', match: 'alpha', flags: 'i' }]),
+      'utf8',
+    );
+    check('route store: hot reload', (await store.routeAgentForText('alpha')) === 'second');
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+}
+
+testHomeResolution();
+testSyntheticRouteSemantics();
+testProductionWiring();
+await testRouteFixtures();
+
+if (failed > 0) {
+  console.error(`\n${failed} check(s) failed, ${passed} passed.`);
+  process.exit(1);
+}
+console.log(`\nAll ${passed} route/runtime checks passed.`);

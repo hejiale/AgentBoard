@@ -19,6 +19,8 @@ from agentboard.api import (
     api_index,
     browser,
     checks,
+    evidence,
+    guardrails,
     history,
     impact,
     integrations,
@@ -190,6 +192,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(test_cases.router, prefix="/api")
     app.include_router(impact.router, prefix="/api")
     app.include_router(checks.router, prefix="/api")
+    app.include_router(evidence.router, prefix="/api")
+    app.include_router(guardrails.router, prefix="/api")
     app.include_router(integrations.router, prefix="/api")
     app.include_router(knowledge.router, prefix="/api")
     app.include_router(api_index.router, prefix="/api")

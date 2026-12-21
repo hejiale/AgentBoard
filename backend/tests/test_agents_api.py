@@ -56,7 +56,7 @@ def test_save_agent_writes_markdown_and_marks_owned(tmp_path: Path, monkeypatch)
             "mode": "primary",
             "model": None,
             "permissions": [
-                {"action": "edit", "resource": "*", "effect": "allow"},
+                {"action": "edit", "resource": "apps/*/src/**", "effect": "allow"},
             ],
             "body": "你是 bw-web 前端开发 Agent。",
         },
@@ -117,6 +117,31 @@ def test_preview_warns_for_broad_shell_and_edit(tmp_path: Path):
     warnings = response.json()["warnings"]
     assert any("shell" in item for item in warnings)
     assert any("edit/write" in item for item in warnings)
+    errors = response.json()["errors"]
+    assert any("shell" in item for item in errors)
+    assert any("edit" in item for item in errors)
+
+
+def test_save_agent_blocks_broad_permissions(tmp_path: Path):
+    app, settings, _ = _app(tmp_path)
+    client = TestClient(app, headers={"x-agentboard-token": settings.token})
+
+    response = client.post(
+        "/api/agents",
+        json={
+            "id": "risky",
+            "scope": "global",
+            "description": "risky agent",
+            "permissions": [
+                {"action": "shell", "resource": "*", "effect": "allow"},
+            ],
+            "body": "你是测试 Agent，正文长度需要超过二十个字符。",
+        },
+    )
+
+    assert response.status_code != 200
+    assert "高风险权限" in response.text
+    assert not (settings.home / "opencode" / "agents" / "risky.md").exists()
 
 
 def test_agent_profile_sidecar_and_route_preview(tmp_path: Path, monkeypatch):
@@ -132,7 +157,7 @@ def test_agent_profile_sidecar_and_route_preview(tmp_path: Path, monkeypatch):
             "scope": "project",
             "description": "UI 页面实现",
             "mode": "all",
-            "permissions": [{"action": "edit", "resource": "*", "effect": "allow"}],
+            "permissions": [{"action": "edit", "resource": "apps/*/src/pages/**", "effect": "allow"}],
             "profile": {
                 "capabilities": ["ui"],
                 "triggers": ["UI\\s*图|设计稿"],
@@ -266,7 +291,7 @@ def test_save_agent_links_and_unlinks_skills(tmp_path: Path, monkeypatch):
         "scope": "global",
         "description": "bw-web 前端开发",
         "mode": "primary",
-        "permissions": [{"action": "edit", "resource": "*", "effect": "allow"}],
+        "permissions": [{"action": "edit", "resource": "apps/*/src/**", "effect": "allow"}],
         "skills": [{"scope": "global", "projectId": None, "dir": "bw-i18n"}],
         "body": "你是 bw-web 前端开发 Agent。",
     }
