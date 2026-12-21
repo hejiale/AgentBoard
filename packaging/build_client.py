@@ -34,7 +34,12 @@ def _sha256(path: Path) -> str:
 
 def _copy_aux(target: Path) -> None:
     shutil.copytree(ROOT / "scripts", target / "scripts", dirs_exist_ok=True)
-    for name in ("opencode-shared", "opencode-api-doctor", "opencode-agent-router"):
+    for name in (
+        "opencode-shared",
+        "opencode-api-doctor",
+        "opencode-agent-router",
+        "agent-guard",
+    ):
         source = ROOT / "integrations" / name
         if source.is_dir():
             shutil.copytree(

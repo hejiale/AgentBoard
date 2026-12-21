@@ -721,7 +721,7 @@ export default function Agents({ session, createSignal }: Props) {
         }
       >
         <div className="mb-3 text-[11px] text-muted">
-          可静态判断的硬规则已经迁到 ESLint agent-guard；组件复用、主题与例外通道等判断型规则仍留在 Skill 审查。
+          可静态判断的硬规则由全局 ESLint agent-guard 在 lint 检查时叠加执行，不修改项目仓库；组件复用、主题与例外通道等判断型规则仍留在 Skill 审查。
         </div>
         {guardrails && (
           <>
@@ -731,14 +731,12 @@ export default function Agents({ session, createSignal }: Props) {
               className="mb-3"
               message={
                 guardrails.verified
-                  ? `已接入 agent-guard 的应用：${guardrails.enabledApps.join('、')}（解析到 ${guardrails.count} 条规则）`
-                  : guardrails.enabledApps.length
-                    ? `应用已引用 agent-guard，但未从规则源解析到规则（${guardrails.count} 条）`
-                    : guardrails.sourceExists
-                      ? '当前项目还没有应用接入 agent-guard'
-                      : '未找到 agent-guard 规则源，无法确认护栏是否生效'
+                  ? `全局 agent-guard 已启用（解析到 ${guardrails.count} 条规则）${guardrails.enabledApps.length ? `，覆盖应用：${guardrails.enabledApps.join('、')}` : ''}`
+                  : guardrails.sourceExists
+                    ? '全局 agent-guard 规则源已存在，但未解析到规则'
+                    : '未找到全局 agent-guard 规则源，无法确认护栏是否生效'
               }
-              description={`规则源：${guardrails.source}（${guardrails.sourceExists ? '存在' : '未找到'}${guardrails.sourceHash ? ` · ${guardrails.sourceHash}` : ''}）`}
+              description={`规则源（全局）：${guardrails.source}（${guardrails.sourceExists ? '存在' : '未找到'}${guardrails.sourceHash ? ` · ${guardrails.sourceHash}` : ''}）`}
             />
             <Table
               rowKey={(record) => record.id}

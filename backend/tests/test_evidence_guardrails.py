@@ -72,20 +72,66 @@ def test_check_service_persists_structured_run(tmp_path: Path, monkeypatch) -> N
     assert "D:\\demo\\src\\a.tsx" in full["stdout"]
 
 
+def test_check_service_applies_global_guard_overlay(tmp_path: Path, monkeypatch) -> None:
+    project = tmp_path / "demo"
+    (project / "apps" / "demo" / "src").mkdir(parents=True)
+    (project / "apps" / "demo" / "eslint.config.cjs").write_text(
+        "module.exports = require('@bw-web/eslint-config');\n",
+        encoding="utf-8",
+    )
+    eslint_entry = project / "node_modules" / "eslint" / "bin" / "eslint.js"
+    eslint_entry.parent.mkdir(parents=True)
+    eslint_entry.write_text("// stub\n", encoding="utf-8")
+    (project / "package.json").write_text(
+        json.dumps({"scripts": {"lint": "eslint src"}}), encoding="utf-8"
+    )
+    (project / "pnpm-lock.yaml").write_text("", encoding="utf-8")
+    settings = Settings(home=tmp_path / "home")
+    settings.update({"opencodeConfigDir": str(tmp_path / "opencode-config")})
+    settings.add_project(str(project), "demo")
+    service = CheckService(settings)
+
+    calls: list[list[str]] = []
+    guard_stdout = (
+        "src/a.tsx\n"
+        "  10:5  error  [API-01] 禁止使用 Pick / Required / Omit 组合类型  no-restricted-syntax\n"
+    )
+
+    def fake_run(cmd, *args, **kwargs):
+        calls.append(list(cmd))
+        if len(calls) == 1:
+            return subprocess.CompletedProcess(cmd, 0, "lint ok", "")
+        if kwargs.get("env", {}).get("AGENTBOARD_BASE_ESLINT_CONFIG") is None:
+            return subprocess.CompletedProcess(cmd, 0, "lint ok", "")
+        return subprocess.CompletedProcess(cmd, 1, guard_stdout, "")
+
+    monkeypatch.setattr(
+        "agentboard.services.checks.shutil.which",
+        lambda name: "node" if name == "node" else "pnpm",
+    )
+    monkeypatch.setattr(
+        "agentboard.services.checks.subprocess.run", fake_run
+    )
+
+    result = service.run("lint")
+
+    assert result["ok"] is False
+    assert any(
+        item["rule"] == "no-restricted-syntax"
+        and "[API-01]" in item["message"]
+        and item["file"].endswith("a.tsx")
+        for item in result["failures"]
+    )
+    guard_cmd = calls[-1]
+    assert "--config" in guard_cmd
+    assert str(tmp_path / "opencode-config" / "guardrails" / "overlay.config.cjs") in guard_cmd
+
+
 def test_evidence_bundle_and_guardrails_api(tmp_path: Path, monkeypatch) -> None:
     project = tmp_path / "demo"
     (project / "apps" / "demo" / "src").mkdir(parents=True)
-    (project / "packages" / "eslint-config").mkdir(parents=True)
-    (project / "packages" / "eslint-config" / "agent-guard.cjs").write_text(
-        "const AGENT_GUARD_SYNTAX_RULES = [\n"
-        "  { selector: 'X', message: '[API-01] 禁止 Pick / Required / Omit 组合类型。' },\n"
-        "  { selector: 'Y', message: '[STYLE-04] 禁止使用 CSS-in-JS。' },\n"
-        "]\n"
-        "module.exports = { AGENT_GUARD_SYNTAX_RULES, withAgentGuard }\n",
-        encoding="utf-8",
-    )
     (project / "apps" / "demo" / "eslint.config.cjs").write_text(
-        "const { withAgentGuard } = require('@bw-web/eslint-config/agent-guard');\n",
+        "module.exports = require('@bw-web/eslint-config');\n",
         encoding="utf-8",
     )
     (project / "package.json").write_text(
@@ -93,6 +139,7 @@ def test_evidence_bundle_and_guardrails_api(tmp_path: Path, monkeypatch) -> None
     )
     (project / "pnpm-lock.yaml").write_text("", encoding="utf-8")
     settings = Settings(home=tmp_path / "home")
+    settings.update({"opencodeConfigDir": str(tmp_path / "opencode-config")})
     settings.add_project(str(project), "demo")
     app = create_app(settings)
     client = TestClient(app, headers={"x-agentboard-token": settings.token})
@@ -112,8 +159,10 @@ def test_evidence_bundle_and_guardrails_api(tmp_path: Path, monkeypatch) -> None
     assert bundle["checks"][0]["id"] == run["checkRunId"]
     assert guardrails["enabledApps"] == ["demo"]
     assert guardrails["verified"] is True
+    assert guardrails["verification"] == "global-enforced"
     assert guardrails["sourceHash"]
-    assert guardrails["count"] == 2
+    assert guardrails["source"].endswith("guardrails/agent-guard.cjs")
+    assert guardrails["count"] >= 11
     assert any(
         rule["id"] == "API-01" and rule["enforced"] for rule in guardrails["rules"]
     )
@@ -121,17 +170,32 @@ def test_evidence_bundle_and_guardrails_api(tmp_path: Path, monkeypatch) -> None
         rule["id"] == "STYLE-04" and rule["skill"] == "style-guard"
         for rule in guardrails["rules"]
     )
+    assert (
+        tmp_path / "opencode-config" / "guardrails" / "agent-guard.cjs"
+    ).is_file()
+    assert (
+        tmp_path / "opencode-config" / "guardrails" / "overlay.config.cjs"
+    ).is_file()
+    # 规则源是全局的，项目仓库不需要任何 agent-guard 文件
+    assert not (project / "packages").exists()
 
 
-def test_guardrails_do_not_fake_enforcement_without_source(tmp_path: Path) -> None:
+def test_guardrails_do_not_fake_enforcement_without_source(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from agentboard.services import guardrails as guardrails_service
     from agentboard.services.guardrails import catalog
 
+    monkeypatch.setattr(
+        guardrails_service, "_integration_dir", lambda: tmp_path / "missing-source"
+    )
     project = tmp_path / "demo"
     (project / "apps" / "demo" / "src").mkdir(parents=True)
     (project / "apps" / "demo" / "eslint.config.cjs").write_text(
-        "module.exports = withAgentGuard(base)\n", encoding="utf-8"
+        "module.exports = require('@bw-web/eslint-config');\n", encoding="utf-8"
     )
     settings = Settings(home=tmp_path / "home")
+    settings.update({"opencodeConfigDir": str(tmp_path / "opencode-config")})
     settings.add_project(str(project), "demo")
 
     result = catalog(settings)

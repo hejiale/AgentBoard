@@ -23,10 +23,12 @@ from typing import Any, Iterator
 
 from agentboard.config import Settings
 from agentboard.services.api_diagnose import resolve_project
+from agentboard.services.guardrails import CONFIG_NAMES, guard_runtime
 
 PRESETS = ("lint", "typecheck", "type-check", "build", "test")
 MAX_OUTPUT = 20_000
 MAX_FAILURES = 100
+_OVERLAY_CONFIG_EXTENSIONS = (".cjs", ".js")
 
 _ESLINT_LOC_RE = re.compile(
     r"^\s+(\d+):(\d+)\s+(error|warning)\s+(.+?)(?:\s{2,}([\w@/-]+))?\s*$"
@@ -139,6 +141,46 @@ def parse_check_failures(
         if first:
             add("", None, None, first[:500], "exit-code")
     return failures[:MAX_FAILURES]
+
+
+def _guard_targets(root: Path) -> list[tuple[Path, Path]]:
+    """Return ``(app_dir, eslint_config)`` pairs that receive the global guard."""
+
+    targets: list[tuple[Path, Path]] = []
+    apps_dir = root / "apps"
+    if apps_dir.is_dir():
+        for app_dir in sorted(path for path in apps_dir.iterdir() if path.is_dir()):
+            if not (app_dir / "src").is_dir():
+                continue
+            config_path = next(
+                (
+                    app_dir / name
+                    for name in CONFIG_NAMES
+                    if (app_dir / name).is_file()
+                ),
+                None,
+            )
+            if config_path is not None:
+                targets.append((app_dir, config_path))
+    if not targets and (root / "src").is_dir():
+        config_path = next(
+            (root / name for name in CONFIG_NAMES if (root / name).is_file()),
+            None,
+        )
+        if config_path is not None:
+            targets.append((root, config_path))
+    return targets
+
+
+def _eslint_entry(root: Path, app_dir: Path) -> Path | None:
+    candidates = (
+        app_dir / "node_modules" / "eslint" / "bin" / "eslint.js",
+        root / "node_modules" / "eslint" / "bin" / "eslint.js",
+    )
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 def _now() -> str:
@@ -334,6 +376,99 @@ class CheckService:
             return "npm"
         return "npm"
 
+    def _run_guard_lint(
+        self,
+        project_root: str,
+        timeout_seconds: int,
+    ) -> tuple[list[dict[str, Any]], list[str]]:
+        """Run the global agent-guard overlay without touching project config."""
+
+        runtime = guard_runtime(self.settings)
+        if not runtime:
+            return [], []
+        root = Path(project_root)
+        node = shutil.which("node")
+        if not node:
+            return [], []
+        targets = _guard_targets(root)
+        if not targets:
+            return [], []
+        failures: list[dict[str, Any]] = []
+        errors: list[str] = []
+        seen: set[tuple[str, Any, Any, str]] = set()
+        for app_dir, config_path in targets:
+            if config_path.suffix.lower() not in _OVERLAY_CONFIG_EXTENSIONS:
+                continue
+            eslint_js = _eslint_entry(root, app_dir)
+            if eslint_js is None:
+                continue
+            env = os.environ.copy()
+            env["AGENTBOARD_BASE_ESLINT_CONFIG"] = str(config_path)
+            env["AGENTBOARD_GUARD_SOURCE"] = runtime["source"]
+            command = [
+                node,
+                str(eslint_js),
+                "src",
+                "--config",
+                runtime["overlay"],
+                "--no-cache",
+                "--report-unused-disable-directives",
+                "--max-warnings",
+                "0",
+            ]
+            try:
+                completed = subprocess.run(
+                    command,
+                    cwd=str(app_dir),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=timeout_seconds,
+                    check=False,
+                    env=env,
+                )
+            except subprocess.TimeoutExpired:
+                errors.append(f"全局护栏 lint 超时：{app_dir.name}")
+                continue
+            except OSError as exc:
+                errors.append(f"全局护栏 lint 无法执行：{exc}")
+                continue
+            app_failures = parse_check_failures(
+                completed.stdout or "",
+                completed.stderr or "",
+                completed.returncode,
+            )
+            if app_failures:
+                for item in app_failures:
+                    file_name = str(item.get("file") or "")
+                    if file_name and not Path(file_name).is_absolute():
+                        item = {
+                            **item,
+                            "file": str((app_dir / file_name).resolve()),
+                        }
+                    key = (
+                        str(item.get("file") or ""),
+                        item.get("line"),
+                        item.get("column"),
+                        str(item.get("message") or ""),
+                    )
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    failures.append(item)
+                continue
+            if completed.returncode != 0:
+                detail = (
+                    (completed.stderr or "") + "\n" + (completed.stdout or "")
+                ).strip()
+                first = next(
+                    (line.strip() for line in detail.splitlines() if line.strip()),
+                    f"exit code {completed.returncode}",
+                )
+                errors.append(f"全局护栏 lint 异常（{app_dir.name}）：{first[:300]}")
+        return failures[:MAX_FAILURES], errors
+
     def run(
         self,
         preset: str,
@@ -357,6 +492,8 @@ class CheckService:
         exit_code: int | None = None
         stdout = ""
         stderr = ""
+        guard_failures: list[dict[str, Any]] = []
+        guard_errors: list[str] = []
         with self._lock:
             try:
                 completed = subprocess.run(
@@ -376,10 +513,56 @@ class CheckService:
                 timed_out = True
                 stdout = (exc.stdout or "") if isinstance(exc.stdout, str) else ""
                 stderr = (exc.stderr or "") if isinstance(exc.stderr, str) else ""
+            if preset == "lint" and not timed_out:
+                guard_failures, guard_errors = self._run_guard_lint(
+                    str(info["root"]), timeout
+                )
         duration = int((time.monotonic() - started) * 1000)
         failures = parse_check_failures(stdout, stderr, exit_code)
+        existing = {
+            (
+                str(item.get("file") or ""),
+                item.get("line"),
+                item.get("column"),
+                str(item.get("message") or ""),
+            )
+            for item in failures
+        }
+        for item in guard_failures:
+            key = (
+                str(item.get("file") or ""),
+                item.get("line"),
+                item.get("column"),
+                str(item.get("message") or ""),
+            )
+            if key in existing:
+                continue
+            existing.add(key)
+            failures.append(item)
+        for error in guard_errors:
+            failures.append(
+                {
+                    "file": "",
+                    "line": None,
+                    "column": None,
+                    "message": error,
+                    "rule": "agent-guard",
+                }
+            )
+        failures = failures[:MAX_FAILURES]
+        if guard_failures:
+            stdout = (
+                stdout + f"\n[agent-guard] 全局护栏检查发现 {len(guard_failures)} 个问题\n"
+            )[-MAX_OUTPUT:]
+        if guard_errors:
+            stderr = (stderr + "\n[agent-guard] " + "; ".join(guard_errors))[
+                -MAX_OUTPUT:
+            ]
         result = {
-            "ok": exit_code == 0 and not timed_out,
+            "ok": exit_code == 0
+            and not timed_out
+            and not guard_failures
+            and not guard_errors,
             "timeout": timed_out,
             "preset": preset,
             "command": " ".join(command),

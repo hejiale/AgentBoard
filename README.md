@@ -252,7 +252,9 @@ opencode mcp list
 
 `ab-checks` 只接受 `package.json` 中的脚本名，不接受任意 shell 命令；`checks_run` 默认超时 180 秒、最长 600 秒。每次执行写入 `check_runs`，可在 `GET /api/checks/runs`、`GET /api/evidence/bundle` 或 `kb_evidence_bundle` 中查看；`api-doctor` 保存最终记录时自动附加最近验证证据（`save-note --with-evidence`）。
 
-Agents 页新增「路由评测」与「护栏目录」：前者用 `AgentBoardData/agent-routes.fixtures.json` 回归 `agent-routes.json` 的准确率（API：`POST /api/agents/routes/evaluate`）；后者展示 `api-conventions` / `style-guard` 迁入 ESLint `agent-guard` 的规则与已接入 app（API：`GET /api/guardrails`）。
+Agents 页新增「路由评测」与「护栏目录」：前者用 `AgentBoardData/agent-routes.fixtures.json` 回归 `agent-routes.json` 的准确率（API：`POST /api/agents/routes/evaluate`）；后者展示 `api-conventions` / `style-guard` 对应的全局 ESLint `agent-guard` 规则与覆盖 app（API：`GET /api/guardrails`）。
+
+全局护栏不写入项目仓库：规则源由 AgentBoard 维护在 `~/.config/opencode/guardrails/agent-guard.cjs`（源码位于 `integrations/agent-guard/`），`checks_run('lint')` 会用 ESLint `--config` 叠加 `overlay.config.cjs` 到各 app 自身配置上，项目内保持原有 `eslint.config.*` 不变。
 
 ---
 
