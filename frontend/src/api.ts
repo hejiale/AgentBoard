@@ -92,7 +92,8 @@ export async function downloadFile(path: string, fallbackName: string): Promise<
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();
-  URL.revokeObjectURL(url);
+  // 延迟释放，避免 WebView2 尚未开始读取 blob 就被回收导致下载失败
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function postJson<T>(path: string, body: unknown): Promise<T> {

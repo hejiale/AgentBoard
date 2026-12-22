@@ -100,6 +100,8 @@ def run_gui(host: str, port: int, *, attach: bool = False) -> None:
         run_server(host, port)
         return
 
+    # pywebview 默认禁止 download（ALLOW_DOWNLOADS=False），会把导出 zip 的下载静默取消。
+    webview.settings['ALLOW_DOWNLOADS'] = True
     _set_windows_app_id()
     server: uvicorn.Server | None = None
     if not attach:
