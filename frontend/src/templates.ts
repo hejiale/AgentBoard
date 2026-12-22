@@ -128,7 +128,7 @@ export const AGENT_TEMPLATES: AgentTemplate[] = [
       profile: {
         capabilities: ['ui'],
         triggers: [
-          '(UI\\s*图|UI\\s*稿|设计稿|设计图|界面图|原型图|figma|mockup|还原\\s*(?:页面|UI|界面)|实现\\s*(?:一下|一个)?\\s*(?:页面|UI|界面)|画\\s*(?:一下|一个)?\\s*(?:页面|UI|界面)|页面\\s*(?:UI|样式|布局)|菜单|按钮|弹窗|样式|布局)',
+          '((?:修改|绘制|画|重做|改造|实现|还原|设计|调整|优化|新建|做|改)\\s*(?:一下|一个|个)?\\s*(?:UI|界面|页面|设计稿|设计图|原型图)|UI\\s*图|UI\\s*稿|UI\\s*设计|界面设计|页面设计|设计稿|设计图|界面图|UI\\s*截图|原型图|高保真|视觉还原|figma|mockup)',
         ],
         allowPaths: [
           'apps/*/src/pages/**',

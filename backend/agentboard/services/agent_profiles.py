@@ -27,17 +27,18 @@ ROUTE_LOG_FILENAME = "agent-routes.jsonl"
 ROUTE_FIXTURE_FILENAME = "agent-routes.fixtures.json"
 
 DEFAULT_ROUTE_FIXTURES: tuple[tuple[str, str], ...] = (
+    # bw-ui：专用绘图 / UI 修改
+    ("修改UI", "bw-ui"),
+    ("绘制UI", "bw-ui"),
     ("根据导入的UI图和需求文档画页面", "bw-ui"),
     ("按这个设计稿还原页面", "bw-ui"),
     ("按这个截图实现页面，用 mock 数据", "bw-ui"),
-    ("左侧菜单无法点击收起", "bw-ui"),
-    ("按钮点击没反应", "bw-ui"),
-    ("页面样式错乱", "bw-ui"),
-    ("弹窗遮挡了按钮", "bw-ui"),
-    ("首页白屏", "bw-ui"),
+    # bw-api：根据 swagger 接口改业务逻辑 / 接口封装
     ("swagger 生成 api 文件", "bw-api"),
-    ("根据需求文档生成接口封装", "bw-api"),
-    ("接口文档", "bw-api"),
+    ("根据 swagger 接口改业务逻辑", "bw-api"),
+    ("按接口文档更新接口封装", "bw-api"),
+    ("用 openapi 生成接口", "bw-api"),
+    # api-doctor：专用排查接口报错
     ("接口报错 500", "api-doctor"),
     ("页面报错，截图如下", "api-doctor"),
     ("OCR 截图", "api-doctor"),
@@ -46,11 +47,19 @@ DEFAULT_ROUTE_FIXTURES: tuple[tuple[str, str], ...] = (
     ("Status Code: 500", "api-doctor"),
     ("UI图实现页面，接口报错", "api-doctor"),
     ("菜单接口报错", "api-doctor"),
+    ("按 UI 图实现页面并修复接口报错 500", "api-doctor"),
+    # bw-bug-list：专用调 bugList 批量修改缺陷
     ("帮我处理 bug list 里待修复的缺陷", "bw-bug-list"),
+    ("按 bug 清单批量修改", "bw-bug-list"),
     ("查询缺陷列表", "bw-bug-list"),
     ("修复待修复 bug", "bw-bug-list"),
-    ("按 UI 图实现页面并修复接口报错 500", "api-doctor"),
+    # 不路由
     ("整理一下需求文档", "no-route"),
+    ("左侧菜单无法点击收起", "no-route"),
+    ("按钮点击没反应", "no-route"),
+    ("页面样式错乱", "no-route"),
+    ("弹窗遮挡了按钮", "no-route"),
+    ("首页白屏", "no-route"),
 )
 
 CAPABILITY_RANK = {
