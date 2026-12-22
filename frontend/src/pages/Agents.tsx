@@ -16,6 +16,7 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import {
   ApartmentOutlined,
+  CloudUploadOutlined,
   DeleteOutlined,
   EditOutlined,
   ExperimentOutlined,
@@ -31,6 +32,7 @@ import type {
   AgentRoutePreview,
   AgentRouteRecord,
   AgentSummary,
+  CloudBackupResult,
   GuardrailCatalog,
   SaveResult,
   Scope,
@@ -77,6 +79,7 @@ export default function Agents({ session, createSignal }: Props) {
   const [guardOpen, setGuardOpen] = useState(false);
   const [guardLoading, setGuardLoading] = useState(false);
   const [guardrails, setGuardrails] = useState<GuardrailCatalog | null>(null);
+  const [cloudBackupLoading, setCloudBackupLoading] = useState(false);
 
   const projects = session.projects ?? [];
   const activeProjectId = session.activeProjectId;
@@ -375,6 +378,24 @@ export default function Agents({ session, createSignal }: Props) {
     }
   };
 
+  const runCloudBackup = async () => {
+    setCloudBackupLoading(true);
+    try {
+      const result = await postJson<CloudBackupResult>('/cloud-backup', {});
+      if (result.changed) {
+        message.success(
+          `云端备份完成：${result.counts.agents} 个 Agent、${result.counts.skills} 个 Skill（${result.commit}）`,
+        );
+      } else {
+        message.success(`云端已是最新（${result.commit}）`);
+      }
+    } catch (err) {
+      message.error((err as Error).message);
+    } finally {
+      setCloudBackupLoading(false);
+    }
+  };
+
   const runRoutePreview = async () => {
     const text = routeText.trim();
     if (!text) {
@@ -443,6 +464,15 @@ export default function Agents({ session, createSignal }: Props) {
             >
               护栏目录
             </Button>
+            <Tooltip title="将本地 Agents 与 Skills 推送到 GitHub agentBackup 仓库">
+              <Button
+                icon={<CloudUploadOutlined />}
+                loading={cloudBackupLoading}
+                onClick={() => void runCloudBackup()}
+              >
+                云端备份
+              </Button>
+            </Tooltip>
             <Button icon={<ReloadOutlined />} onClick={load}>
               刷新
             </Button>

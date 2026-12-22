@@ -711,3 +711,21 @@ export interface PromptPayload {
   tags: string;
   meta?: { agent?: string; model?: string; subagent?: boolean };
 }
+
+export interface CloudBackupCounts {
+  agents: number;
+  skills: number;
+  projects: number;
+  files: number;
+}
+
+export interface CloudBackupResult {
+  ok: boolean;
+  remote: string;
+  branch: string;
+  commit: string;
+  changed: boolean;
+  pushed: boolean;
+  counts: CloudBackupCounts;
+  updatedAt: string;
+}

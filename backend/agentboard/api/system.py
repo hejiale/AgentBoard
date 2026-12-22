@@ -27,6 +27,7 @@ from agentboard.schemas import (
     SkillUpdatePayload,
 )
 from agentboard.services.browser import BrowserError, resolve_executable
+from agentboard.services.cloud_backup import push_agents_skills_backup
 from agentboard.services.export_data import create_backup_zip
 from agentboard.services.generation_jobs import GenerationJobStore
 from agentboard.services.opencode import OpenCodeService
@@ -69,6 +70,14 @@ def export_data(
         media_type="application/zip",
         background=BackgroundTask(shutil.rmtree, temp_root, ignore_errors=True),
     )
+
+
+@router.post("/cloud-backup")
+def cloud_backup(
+    settings: Settings = Depends(get_settings),
+    opencode: OpenCodeService = Depends(get_opencode),
+) -> dict[str, Any]:
+    return push_agents_skills_backup(settings, opencode.config_dir())
 
 
 @router.get("/doctor")
