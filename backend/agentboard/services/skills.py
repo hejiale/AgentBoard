@@ -28,7 +28,6 @@ from agentboard.services.text_clean import looks_corrupted, strip_control_chars
 
 MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024
 MAX_UNCOMPRESSED_BYTES = 40 * 1024 * 1024
-MAX_ARCHIVE_FILES = 800
 USER_AGENT = "AgentBoard/0.1 (+local skill importer)"
 SCRIPT_SUFFIXES = {
     ".sh",
@@ -244,8 +243,6 @@ def _download(client: httpx.Client, url: str, target: Path) -> str:
 def _safe_extract_zip(archive: Path, target: Path) -> None:
     with zipfile.ZipFile(archive) as bundle:
         infos = [info for info in bundle.infolist() if not info.is_dir()]
-        if len(infos) > MAX_ARCHIVE_FILES:
-            raise ValueError(f"压缩包文件数超过 {MAX_ARCHIVE_FILES} 个，已停止导入")
         total = 0
         for info in infos:
             name = info.filename.replace("\\", "/")
@@ -271,8 +268,6 @@ def _safe_extract_zip(archive: Path, target: Path) -> None:
 def _safe_extract_tar(archive: Path, target: Path) -> None:
     with tarfile.open(archive) as bundle:
         members = [member for member in bundle.getmembers() if member.isfile()]
-        if len(members) > MAX_ARCHIVE_FILES:
-            raise ValueError(f"压缩包文件数超过 {MAX_ARCHIVE_FILES} 个，已停止导入")
         total = 0
         for member in members:
             name = member.name.replace("\\", "/")
