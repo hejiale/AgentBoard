@@ -45,6 +45,12 @@ from agentboard.services.agent_skills import (
     skill_permission_effect,
 )
 from agentboard.services.backup import BackupStore
+from agentboard.services.codex import (
+    build_codex_agent_toml,
+    codex_agent_name,
+    codex_agents_dir,
+    codex_skills_dir,
+)
 from agentboard.services.frontmatter import agent_meta, dump_agent_markdown, split_frontmatter
 from agentboard.services.project_sync import (
     apply_project_sync,
@@ -3026,6 +3032,443 @@ Skill 名称：{name or '未填写'}
             "reload": reload_result,
             "stillExists": target.exists(),
         }
+
+    # --------------------------------------------------------- global export
+    def global_targets(self) -> list[dict[str, str]]:
+        """Return the global configuration roots supported by AgentBoard."""
+
+        return [
+            {
+                "id": "opencode",
+                "label": "OpenCode",
+                "agentsDir": str(self.config_dir() / "agents"),
+                "skillsDir": str(self.config_dir() / "skills"),
+            },
+            {
+                "id": "codex",
+                "label": "Codex",
+                "agentsDir": str(codex_agents_dir()),
+                "skillsDir": str(codex_skills_dir()),
+            },
+        ]
+
+    @staticmethod
+    def _normalize_global_targets(raw: Any) -> list[str]:
+        values = raw if isinstance(raw, list) else [raw]
+        result: list[str] = []
+        for value in values:
+            target = str(value or "").strip().lower()
+            if target not in {"opencode", "codex"}:
+                raise ValueError(f"未知的全局配置目标：{value}")
+            if target not in result:
+                result.append(target)
+        if not result:
+            raise ValueError("请至少选择一个全局配置目标")
+        return result
+
+    @staticmethod
+    def _normalize_skill_relpath(value: str) -> str:
+        normalized = str(value or "").replace("\\", "/").strip().strip("/")
+        if not normalized or normalized.startswith("/") or re.match(r"^[A-Za-z]:", normalized):
+            raise ValueError("Skill 目录必须是相对路径")
+        parts = normalized.split("/")
+        if any(part in {"", ".", ".."} for part in parts):
+            raise ValueError("Skill 目录不合法")
+        if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,500}$", normalized):
+            raise ValueError("Skill 目录包含不支持的字符")
+        return "/".join(parts)
+
+    def _skill_source_dir(
+        self, scope: str, project_id: str | None, rel_path: str
+    ) -> Path:
+        if scope == "global":
+            base = (self.config_dir() / "skills").resolve()
+        elif scope == "project":
+            base = self._store_skills(project_id or "").resolve()
+        else:
+            raise ValueError(f"未知的 Skill 作用域：{scope}")
+        target = (base / rel_path).resolve()
+        if target != base and base not in target.parents:
+            raise ValueError("非法的 Skill 路径")
+        if not (target / "SKILL.md").is_file():
+            raise ValueError(f"Skill 不存在：{scope}:{rel_path}")
+        return target
+
+    def _opencode_global_skill_dir(self, rel_path: str) -> Path:
+        base = (self.config_dir() / "skills").resolve()
+        target = (base / rel_path).resolve()
+        if target != base and base not in target.parents:
+            raise ValueError("非法的 Skill 路径")
+        return target
+
+    @staticmethod
+    def _append_warning(warnings: list[str], message: str) -> None:
+        if message and message not in warnings:
+            warnings.append(message)
+
+    def _snapshot_export_target(
+        self, target: Path, op: str, label: str
+    ) -> str:
+        if target.is_dir():
+            backup = (
+                self.settings.home
+                / "export-backups"
+                / f"{datetime.now():%Y%m%d-%H%M%S-%f}"
+                / target.name
+            )
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(target, backup)
+            entry = self.backups.register(
+                [{"path": str(target), "existed": True, "snapshot": str(backup)}],
+                op,
+                label,
+            )
+            return str(entry["id"])
+        return str(self.backups.snapshot([target], op, label)["id"])
+
+    @staticmethod
+    def _atomic_copy_file(source: Path, target: Path) -> None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(
+            f".{target.name}.agentboard-{time.time_ns()}.tmp"
+        )
+        try:
+            shutil.copy2(source, tmp)
+            os.replace(tmp, target)
+        finally:
+            try:
+                tmp.unlink()
+            except FileNotFoundError:
+                pass
+
+    @staticmethod
+    def _atomic_write_text(target: Path, content: str) -> None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(
+            f".{target.name}.agentboard-{time.time_ns()}.tmp"
+        )
+        try:
+            tmp.write_text(content, encoding="utf-8", newline="\n")
+            os.replace(tmp, target)
+        finally:
+            try:
+                tmp.unlink()
+            except FileNotFoundError:
+                pass
+
+    def _atomic_replace_dir(self, source: Path, target: Path) -> None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.parent / f".{target.name}.agentboard-{time.time_ns()}.tmp"
+        try:
+            shutil.copytree(source, tmp, ignore=COPY_IGNORE)
+            if target.exists():
+                self._remove_path(target)
+            os.replace(tmp, target)
+        finally:
+            if tmp.exists():
+                self._remove_tree(tmp)
+
+    @staticmethod
+    def _global_conflict_error(conflicts: list[tuple[str, Path]]) -> ValueError:
+        lines = "\n".join(f"- {label}: {path}" for label, path in conflicts)
+        return ValueError(
+            "以下全局目标已存在同名文件：\n"
+            f"{lines}\n"
+            "如需覆盖，请勾选「覆盖已有同名文件」后重试。"
+        )
+
+    def _apply_global_export_actions(
+        self,
+        actions: list[dict[str, Any]],
+        warnings: list[str],
+        *,
+        op: str,
+        label: str,
+    ) -> dict[str, Any]:
+        backup_ids: list[str] = []
+        results: list[dict[str, Any]] = []
+        try:
+            for action in actions:
+                if action.get("status") != "write":
+                    results.append(
+                        {
+                            "target": action["target"],
+                            "ok": True,
+                            "status": action.get("status", "unchanged"),
+                            "path": str(action["path"]),
+                            "message": action.get("message", ""),
+                        }
+                    )
+                    continue
+                target = Path(action["path"])
+                backup_id = self._snapshot_export_target(target, op, label)
+                backup_ids.append(backup_id)
+                kind = action["kind"]
+                if kind == "file-copy":
+                    self._atomic_copy_file(Path(action["source"]), target)
+                elif kind == "dir-copy":
+                    self._atomic_replace_dir(Path(action["source"]), target)
+                elif kind == "text":
+                    self._atomic_write_text(target, str(action["content"]))
+                else:
+                    raise ValueError(f"未知的导出动作：{kind}")
+                results.append(
+                    {
+                        "target": action["target"],
+                        "ok": True,
+                        "status": "written",
+                        "path": str(target),
+                        "backupId": backup_id,
+                    }
+                )
+
+            opencode_results = [
+                item
+                for item in results
+                if item["target"] == "opencode" and item["status"] == "written"
+            ]
+            if opencode_results:
+                reload_result = self.reload()
+                for item in opencode_results:
+                    item["reload"] = reload_result
+                if not reload_result.get("ok"):
+                    self._append_warning(
+                        warnings,
+                        "OpenCode 全局文件已写入，但 opencode reload 未成功，请手动重启 OpenCode 后确认。",
+                    )
+        except Exception:
+            for backup_id in reversed(backup_ids):
+                try:
+                    self.backups.rollback(backup_id)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("global export rollback failed (%s): %s", backup_id, exc)
+            raise
+
+        return {"ok": True, "results": results, "warnings": warnings}
+
+    def export_agent_global(self, payload: dict[str, Any]) -> dict[str, Any]:
+        self.ensure_project_state()
+        agent_id = str(payload["id"])
+        scope = str(payload.get("scope") or "global")
+        project_id = self._resolve_project_id(scope, payload.get("projectId"))
+        agent = self.get_agent(agent_id, scope, project_id)
+        source = Path(agent["path"])
+        targets = self._normalize_global_targets(payload.get("targets"))
+        overwrite = bool(payload.get("overwrite"))
+
+        actions: list[dict[str, Any]] = []
+        warnings: list[str] = []
+        conflicts: list[tuple[str, Path]] = []
+        overlay_agents, _ = self._overlay_managed()
+        codex_name = ""
+        if "codex" in targets:
+            codex_name, codex_name_changed = codex_agent_name(agent_id)
+            if codex_name_changed:
+                self._append_warning(
+                    warnings,
+                    f"Codex Agent 名称已规范化为 {codex_name}（原始 ID：{agent_id}）",
+                )
+
+        for target in targets:
+            if target == "opencode":
+                dest = self._target(agent_id, "global")
+                if dest.resolve() in overlay_agents:
+                    if (
+                        scope == "project"
+                        and project_id == self.settings.active_project_id
+                    ):
+                        actions.append(
+                            {
+                                "target": "opencode",
+                                "path": dest,
+                                "status": "already-synced",
+                                "message": "当前项目副本已同步到 OpenCode 全局",
+                            }
+                        )
+                        continue
+                    raise ValueError(
+                        "OpenCode 全局 Agent 当前被活动项目的项目级副本占用，"
+                        "请切换项目后再导出。"
+                    )
+                if scope == "global":
+                    actions.append(
+                        {
+                            "target": "opencode",
+                            "path": dest,
+                            "status": "already-present",
+                            "message": "该 Agent 已位于 OpenCode 全局配置中",
+                        }
+                    )
+                    continue
+                if dest.resolve() == source.resolve():
+                    actions.append(
+                        {
+                            "target": "opencode",
+                            "path": dest,
+                            "status": "already-present",
+                            "message": "该 Agent 已位于 OpenCode 全局配置中",
+                        }
+                    )
+                    continue
+                if dest.exists() and not overwrite:
+                    conflicts.append(("OpenCode Agent", dest))
+                    continue
+                actions.append(
+                    {
+                        "target": "opencode",
+                        "kind": "file-copy",
+                        "source": source,
+                        "path": dest,
+                        "status": "write",
+                    }
+                )
+                continue
+
+            content, codex_warnings = build_codex_agent_toml(
+                agent, name=codex_name
+            )
+            for warning in codex_warnings:
+                self._append_warning(warnings, warning)
+            dest = codex_agents_dir() / f"{codex_name}.toml"
+            if dest.resolve() == source.resolve():
+                actions.append(
+                    {
+                        "target": "codex",
+                        "path": dest,
+                        "status": "already-present",
+                        "message": "该 Agent 已位于 Codex 全局配置中",
+                    }
+                )
+                continue
+            if dest.exists() and not overwrite:
+                conflicts.append(("Codex Agent", dest))
+                continue
+            for skill in agent.get("skills") or []:
+                rel = str(skill.get("dir") or "").strip()
+                if rel and not (codex_skills_dir() / rel / "SKILL.md").is_file():
+                    self._append_warning(
+                        warnings,
+                        f"Codex 全局缺少关联 Skill「{rel}」，请单独将对应 Skill 导入 Codex。",
+                    )
+            actions.append(
+                {
+                    "target": "codex",
+                    "kind": "text",
+                    "content": content,
+                    "path": dest,
+                    "status": "write",
+                }
+            )
+
+        if conflicts:
+            raise self._global_conflict_error(conflicts)
+        return self._apply_global_export_actions(
+            actions,
+            warnings,
+            op="export-agent-global",
+            label=f"{scope}:{agent_id}",
+        )
+
+    def export_skill_global(self, payload: dict[str, Any]) -> dict[str, Any]:
+        self.ensure_project_state()
+        scope = str(payload.get("scope") or "global")
+        project_id = self._resolve_project_id(scope, payload.get("projectId"))
+        rel_path = self._normalize_skill_relpath(str(payload["dir"]))
+        source = self._skill_source_dir(scope, project_id, rel_path)
+        targets = self._normalize_global_targets(payload.get("targets"))
+        overwrite = bool(payload.get("overwrite"))
+        meta, _, _, corrupted = read_skill_document(source / "SKILL.md")
+
+        actions: list[dict[str, Any]] = []
+        warnings: list[str] = []
+        conflicts: list[tuple[str, Path]] = []
+        _, overlay_skills = self._overlay_managed()
+        if corrupted:
+            raise ValueError("Skill 正文疑似乱码，请先修复后再导入全局配置。")
+        if not str(meta.get("name") or "").strip():
+            self._append_warning(warnings, "Skill 缺少 name 字段，Codex 可能无法识别。")
+        if not str(meta.get("description") or "").strip():
+            self._append_warning(
+                warnings, "Skill 缺少 description 字段，Codex 可能无法自动选择。"
+            )
+
+        for target in targets:
+            if target == "opencode":
+                dest = self._opencode_global_skill_dir(rel_path)
+                if dest.resolve() in overlay_skills:
+                    if (
+                        scope == "project"
+                        and project_id == self.settings.active_project_id
+                    ):
+                        actions.append(
+                            {
+                                "target": "opencode",
+                                "path": dest,
+                                "status": "already-synced",
+                                "message": "当前项目副本已同步到 OpenCode 全局",
+                            }
+                        )
+                        continue
+                    raise ValueError(
+                        "OpenCode 全局 Skill 当前被活动项目的项目级副本占用，"
+                        "请切换项目后再导出。"
+                    )
+                if scope == "global" or dest.resolve() == source.resolve():
+                    actions.append(
+                        {
+                            "target": "opencode",
+                            "path": dest,
+                            "status": "already-present",
+                            "message": "该 Skill 已位于 OpenCode 全局配置中",
+                        }
+                    )
+                    continue
+                if dest.exists() and not overwrite:
+                    conflicts.append(("OpenCode Skill", dest))
+                    continue
+                actions.append(
+                    {
+                        "target": "opencode",
+                        "kind": "dir-copy",
+                        "source": source,
+                        "path": dest,
+                        "status": "write",
+                    }
+                )
+                continue
+
+            dest = codex_skills_dir() / rel_path
+            if dest.resolve() == source.resolve():
+                actions.append(
+                    {
+                        "target": "codex",
+                        "path": dest,
+                        "status": "already-present",
+                        "message": "该 Skill 已位于 Codex 全局配置中",
+                    }
+                )
+                continue
+            if dest.exists() and not overwrite:
+                conflicts.append(("Codex Skill", dest))
+                continue
+            actions.append(
+                {
+                    "target": "codex",
+                    "kind": "dir-copy",
+                    "source": source,
+                    "path": dest,
+                    "status": "write",
+                }
+            )
+
+        if conflicts:
+            raise self._global_conflict_error(conflicts)
+        return self._apply_global_export_actions(
+            actions,
+            warnings,
+            op="export-skill-global",
+            label=f"{scope}:{rel_path}",
+        )
 
     # ------------------------------------------------------------------- mcp
     def mcp_list(self) -> dict[str, Any]:

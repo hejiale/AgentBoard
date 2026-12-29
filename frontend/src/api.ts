@@ -1,6 +1,6 @@
 let token = '';
 
-import type { GenerationLog, ProjectItem } from './types';
+import type { GenerationLog, GlobalTarget, ProjectItem } from './types';
 
 export class ApiError extends Error {
   log?: GenerationLog;
@@ -24,6 +24,7 @@ export interface SessionBootstrap {
   activeProjectPath: string;
   projects: ProjectItem[];
   configDir: string;
+  globalTargets: GlobalTarget[];
   browserPort: number;
 }
 

@@ -17,6 +17,7 @@ import {
   CloudDownloadOutlined,
   DeleteOutlined,
   EditOutlined,
+  ExportOutlined,
   PlusOutlined,
   ReloadOutlined,
   SafetyCertificateOutlined,
@@ -34,6 +35,7 @@ import type {
 import PageHeader from '../components/PageHeader';
 import SkillDrawer from '../components/SkillDrawer';
 import SkillEditDrawer from '../components/SkillEditDrawer';
+import GlobalExportModal from '../components/GlobalExportModal';
 import { scopeLabel, shortPath } from '../utils';
 
 interface Props {
@@ -54,6 +56,7 @@ export default function Skills({ session }: Props) {
   const [repairing, setRepairing] = useState<string | null>(null);
   const [repairingAll, setRepairingAll] = useState(false);
   const [editingSkill, setEditingSkill] = useState<SkillItem | null>(null);
+  const [exportingSkill, setExportingSkill] = useState<SkillItem | null>(null);
 
   const projects = session.projects ?? [];
   const activeProjectId = session.activeProjectId;
@@ -288,7 +291,7 @@ export default function Skills({ session }: Props) {
     {
       title: '',
       key: 'actions',
-      width: 110,
+      width: 144,
       align: 'right',
       fixed: 'right',
       render: (_value, record) => (
@@ -304,6 +307,15 @@ export default function Skills({ session }: Props) {
               />
             </Tooltip>
           )}
+          <Tooltip title="导入 OpenCode / Codex 全局配置">
+            <Button
+              type="text"
+              size="small"
+              icon={<ExportOutlined />}
+              aria-label="导入全局配置"
+              onClick={() => setExportingSkill(record)}
+            />
+          </Tooltip>
           <Tooltip title="编辑 Skill">
             <Button
               type="text"
@@ -472,6 +484,18 @@ export default function Skills({ session }: Props) {
           load();
         }}
         onRepaired={load}
+      />
+
+      <GlobalExportModal
+        open={Boolean(exportingSkill)}
+        kind="skill"
+        itemName={exportingSkill?.dir ?? ''}
+        scope={exportingSkill?.scope ?? 'global'}
+        projectId={exportingSkill?.projectId ?? null}
+        projectName={exportingSkill?.projectName ?? null}
+        sourcePath={exportingSkill?.path ?? ''}
+        targets={session.globalTargets ?? []}
+        onClose={() => setExportingSkill(null)}
       />
     </div>
   );

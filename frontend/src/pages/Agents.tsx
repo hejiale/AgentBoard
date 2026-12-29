@@ -20,6 +20,7 @@ import {
   DeleteOutlined,
   EditOutlined,
   ExperimentOutlined,
+  ExportOutlined,
   HistoryOutlined,
   PlusOutlined,
   ReloadOutlined,
@@ -40,6 +41,7 @@ import type {
 import type { SessionBootstrap } from '../api';
 import PageHeader from '../components/PageHeader';
 import AgentDrawer from '../components/AgentDrawer';
+import GlobalExportModal from '../components/GlobalExportModal';
 import { agentPath, formatTime, scopeLabel, shortPath } from '../utils';
 
 interface Props {
@@ -65,6 +67,7 @@ export default function Agents({ session, createSignal }: Props) {
   const [projectFilter, setProjectFilter] = useState<string>('all');
   const [query, setQuery] = useState('');
   const [drawer, setDrawer] = useState<DrawerState>({ open: false });
+  const [exportingAgent, setExportingAgent] = useState<AgentSummary | null>(null);
   const [routeOpen, setRouteOpen] = useState(false);
   const [routeText, setRouteText] = useState('');
   const [routeLoading, setRouteLoading] = useState(false);
@@ -264,11 +267,20 @@ export default function Agents({ session, createSignal }: Props) {
     {
       title: '',
       key: 'actions',
-      width: 92,
+      width: 124,
       align: 'right',
       fixed: 'right',
       render: (_value, record) => (
         <Space size={0}>
+          <Tooltip title="导入 OpenCode / Codex 全局配置">
+            <Button
+              type="text"
+              size="small"
+              icon={<ExportOutlined />}
+              aria-label="导入全局配置"
+              onClick={() => setExportingAgent(record)}
+            />
+          </Tooltip>
           <Button
             type="text"
             size="small"
@@ -573,6 +585,18 @@ export default function Agents({ session, createSignal }: Props) {
         activeProjectId={activeProjectId}
         onClose={() => setDrawer({ open: false })}
         onSaved={onSaved}
+      />
+
+      <GlobalExportModal
+        open={Boolean(exportingAgent)}
+        kind="agent"
+        itemName={exportingAgent?.id ?? ''}
+        scope={exportingAgent?.scope ?? 'global'}
+        projectId={exportingAgent?.projectId ?? null}
+        projectName={exportingAgent?.projectName ?? null}
+        sourcePath={exportingAgent?.path ?? ''}
+        targets={session.globalTargets ?? []}
+        onClose={() => setExportingAgent(null)}
       />
 
       <Modal

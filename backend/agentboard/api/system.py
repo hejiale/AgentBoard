@@ -20,6 +20,7 @@ from agentboard.config import DEFAULT_PORT, Settings, write_launcher_home
 from agentboard.schemas import (
     SettingsPayload,
     SkillGeneratePayload,
+    SkillGlobalExportPayload,
     SkillImportPayload,
     SkillPayload,
     SkillRepairAllPayload,
@@ -54,6 +55,7 @@ def session(
         "activeProjectPath": active["path"] if active else "",
         "projects": settings.projects_with_status(),
         "configDir": str(opencode.config_dir()),
+        "globalTargets": opencode.global_targets(),
         "browserPort": settings.browser_port,
     }
 
@@ -395,6 +397,14 @@ def import_skill(
     payload: SkillImportPayload, opencode: OpenCodeService = Depends(get_opencode)
 ) -> dict[str, Any]:
     return opencode.import_skill(payload.model_dump())
+
+
+@router.post("/skills/global-export")
+def export_skill_global(
+    payload: SkillGlobalExportPayload,
+    opencode: OpenCodeService = Depends(get_opencode),
+) -> dict[str, Any]:
+    return opencode.export_skill_global(payload.model_dump())
 
 
 @router.get("/mcp")

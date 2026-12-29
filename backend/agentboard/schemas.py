@@ -189,6 +189,54 @@ class SkillGeneratePayload(BaseModel):
     body: str | None = Field(default=None, max_length=200_000)
 
 
+class GlobalExportPayload(BaseModel):
+    targets: list[Literal["opencode", "codex"]] = Field(min_length=1, max_length=2)
+    overwrite: bool = False
+
+    @field_validator("targets")
+    @classmethod
+    def _dedupe_targets(
+        cls, value: list[Literal["opencode", "codex"]]
+    ) -> list[Literal["opencode", "codex"]]:
+        result: list[Literal["opencode", "codex"]] = []
+        for item in value:
+            if item not in result:
+                result.append(item)
+        return result
+
+
+class AgentGlobalExportPayload(GlobalExportPayload):
+    id: str
+    scope: Literal["global", "project"] = "global"
+    projectId: str | None = None
+
+    @field_validator("id")
+    @classmethod
+    def _check_id(cls, value: str) -> str:
+        if not AGENT_ID_RE.match(value) or ".." in value or value.startswith("/"):
+            raise ValueError("id 只能包含小写字母、数字、-、_、/、.，且不能以 / 开头")
+        return value
+
+
+class SkillGlobalExportPayload(GlobalExportPayload):
+    scope: Literal["global", "project"] = "global"
+    projectId: str | None = None
+    dir: str = Field(min_length=1, max_length=500)
+
+    @field_validator("dir")
+    @classmethod
+    def _check_dir(cls, value: str) -> str:
+        normalized = value.replace("\\", "/").strip().strip("/")
+        if not normalized or normalized.startswith("/") or re.match(r"^[A-Za-z]:", normalized):
+            raise ValueError("Skill 目录必须是相对路径")
+        parts = normalized.split("/")
+        if any(part in {"", ".", ".."} for part in parts):
+            raise ValueError("Skill 目录不合法")
+        if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,500}$", normalized):
+            raise ValueError("Skill 目录包含不支持的字符")
+        return normalized
+
+
 class SkillImportPayload(BaseModel):
     url: str = Field(min_length=8, max_length=2000)
     scope: Literal["global", "project"] = "global"

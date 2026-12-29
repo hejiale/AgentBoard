@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, Query
 from agentboard.api.deps import get_generation_jobs, get_opencode
 from agentboard.schemas import (
     AgentGeneratePayload,
+    AgentGlobalExportPayload,
     AgentPayload,
     AgentPreview,
     RouteEvaluatePayload,
@@ -68,6 +69,14 @@ def start_agent_generation(
     jobs: GenerationJobStore = Depends(get_generation_jobs),
 ) -> dict[str, Any]:
     return jobs.start("agent", payload.model_dump())
+
+
+@router.post("/global-export")
+def export_agent_global(
+    payload: AgentGlobalExportPayload,
+    opencode: OpenCodeService = Depends(get_opencode),
+) -> dict[str, Any]:
+    return opencode.export_agent_global(payload.model_dump())
 
 
 @router.get("/generate/jobs/{job_id}")

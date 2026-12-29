@@ -1,4 +1,28 @@
 export type Scope = 'global' | 'project';
+export type GlobalTargetId = 'opencode' | 'codex';
+
+export interface GlobalTarget {
+  id: GlobalTargetId;
+  label: string;
+  agentsDir: string;
+  skillsDir: string;
+}
+
+export interface GlobalExportResult {
+  target: GlobalTargetId;
+  ok: boolean;
+  status: 'written' | 'already-present' | 'already-synced' | string;
+  path: string;
+  backupId?: string;
+  reload?: { ok: boolean; output: string };
+  message?: string;
+}
+
+export interface GlobalExportResponse {
+  ok: boolean;
+  results: GlobalExportResult[];
+  warnings: string[];
+}
 
 export interface ProjectItem {
   id: string;
